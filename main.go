@@ -1018,11 +1018,18 @@ func (p *Plugin) snoozeIDs(ids []string) ([]string, int, bool) {
 		before[id] = *item
 	}
 	titles := make([]string, 0, len(ids))
+	available := maxTimers - runningCountLocked(p.timers)
 	for _, id := range ids {
 		item := p.timers[id]
 		if item == nil || item.Status != statusPending {
 			continue
 		}
+		// Pending timers do not consume a running slot, so snoozing all of
+		// them at once must stop at the same running limit start/resume use.
+		if available <= 0 {
+			continue
+		}
+		available--
 		item.Status = statusRunning
 		item.EndsAt = now.Add(time.Duration(minutes) * time.Minute)
 		item.EndedAt = time.Time{}
@@ -1102,7 +1109,11 @@ func (p *Plugin) confirmPending(id string) bool {
 		return false
 	}
 	p.listVisible = false
-	p.stopReminderSoundLocked()
+	// The reminder sound is process-wide. Only silence it when the last
+	// pending timer is acknowledged, so other due timers keep ringing.
+	if len(p.pendingItemsLocked()) == 0 {
+		p.stopReminderSoundLocked()
+	}
 	p.mu.Unlock()
 	p.wakeScheduler()
 	p.refreshTray()

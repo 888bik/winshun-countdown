@@ -314,6 +314,10 @@ func (b *winBackend) Visible() bool {
 func (b *winBackend) loop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	// The message loop can end via WM_DESTROY with fonts/buttons still alive.
+	// Release them on every exit path so repeated window opens do not leak
+	// GDI handles (mirrors islandWinBackend.loop).
+	defer b.destroyGDI()
 	if !b.ensureWindow() {
 		if b.callbacks.Failed != nil {
 			b.callbacks.Failed()
@@ -427,19 +431,29 @@ func getDpi(hwnd uintptr) int {
 }
 
 func (b *winBackend) recreateFonts() {
-	if b.fontTitle != 0 {
-		procDeleteObject.Call(b.fontTitle)
-	}
-	if b.fontSmall != 0 {
-		procDeleteObject.Call(b.fontSmall)
-	}
-	if b.fontButton != 0 {
-		procDeleteObject.Call(b.fontButton)
-	}
+	// Delete and clear the old handles first so a failed creation cannot
+	// leave a stale handle that is deleted twice on loop exit.
+	b.deleteFonts()
 	scale := float64(b.dpi) / 96.0
 	b.fontTitle = createFont(-int(15*scale), 600)
 	b.fontSmall = createFont(-int(12*scale), 400)
 	b.fontButton = createFont(-int(13*scale), 500)
+}
+
+func (b *winBackend) deleteFonts() {
+	for _, font := range []uintptr{b.fontTitle, b.fontSmall, b.fontButton} {
+		if font != 0 {
+			procDeleteObject.Call(font)
+		}
+	}
+	b.fontTitle, b.fontSmall, b.fontButton = 0, 0, 0
+}
+
+// destroyGDI releases the fonts and child buttons. It runs on the GUI thread
+// after the message loop ends, when no paint can still select these objects.
+func (b *winBackend) destroyGDI() {
+	b.deleteFonts()
+	b.destroyButtons()
 }
 
 func createFont(height, weight int) uintptr {

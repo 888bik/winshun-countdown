@@ -865,6 +865,48 @@ func TestSnoozeAllReschedulesAll(t *testing.T) {
 	}
 }
 
+func TestSnoozeAllRespectsRunningLimit(t *testing.T) {
+	now := fixedNow()
+	p, _, _ := testPlugin(t, now)
+	p.settings["snooze_minutes"] = 5
+	for index := 0; index < maxTimers; index++ {
+		p.startTimer("到期", 60)
+	}
+	p.processDue(now.Add(60 * time.Second))
+	for index := 0; index < maxTimers; index++ {
+		p.startTimer("新任务", 600)
+	}
+	running := runningCountLocked(p.timers)
+	if running != maxTimers {
+		t.Fatalf("setup running=%d want=%d", running, maxTimers)
+	}
+	pendingBefore := 0
+	for _, item := range p.timers {
+		if item.Status == statusPending {
+			pendingBefore++
+		}
+	}
+	if pendingBefore != maxTimers {
+		t.Fatalf("setup pending=%d want=%d", pendingBefore, maxTimers)
+	}
+
+	p.snoozeAllFromWindow()
+
+	running = runningCountLocked(p.timers)
+	if running > maxTimers {
+		t.Fatalf("snooze bypassed running limit: running=%d want<=%d", running, maxTimers)
+	}
+	pendingAfter := 0
+	for _, item := range p.timers {
+		if item.Status == statusPending {
+			pendingAfter++
+		}
+	}
+	if pendingAfter != pendingBefore {
+		t.Fatalf("excess snoozes were rescheduled: pending=%d want=%d", pendingAfter, pendingBefore)
+	}
+}
+
 func TestRepeatSettingsAffectSchedule(t *testing.T) {
 	now := fixedNow()
 	p, _, _ := testPlugin(t, now)
@@ -2446,6 +2488,45 @@ func TestAcknowledgeActionStopsCurrentSound(t *testing.T) {
 	}
 }
 
+func TestConfirmPendingKeepsSoundWhileOtherPendingRemain(t *testing.T) {
+	current := fixedNow()
+	p, _, _ := testPlugin(t, current)
+	p.now = func() time.Time { return current }
+	fake := &fakeSound{}
+	p.sound = fake
+	p.settings["sound_enabled"] = true
+	p.settings["sound_file"] = ""
+	p.startTimer("泡面", 1)
+	p.startTimer("咖啡", 1)
+	ids := []string{}
+	for _, item := range p.timers {
+		ids = append(ids, item.ID)
+	}
+
+	p.processDue(current.Add(time.Second))
+	_, defaults, stops := fake.snapshot()
+	if defaults != 1 || stops != 0 {
+		t.Fatalf("expiry sound defaults=%d stops=%d", defaults, stops)
+	}
+
+	confirmed := p.confirmPending(ids[0])
+	if !confirmed {
+		t.Fatal("confirm pending failed")
+	}
+	_, _, stops = fake.snapshot()
+	if stops != 0 {
+		t.Fatalf("confirm muted sound with another pending timer: stops=%d", stops)
+	}
+
+	if !p.confirmPending(ids[1]) {
+		t.Fatal("confirm last pending failed")
+	}
+	_, _, stops = fake.snapshot()
+	if stops != 1 {
+		t.Fatalf("last confirm should stop sound: stops=%d", stops)
+	}
+}
+
 func TestRestartPendingStopsCurrentSound(t *testing.T) {
 	current := fixedNow()
 	p, _, _ := testPlugin(t, current)
@@ -2463,6 +2544,28 @@ func TestRestartPendingStopsCurrentSound(t *testing.T) {
 	}
 	if p.timers[id].Status != statusRunning {
 		t.Fatalf("pending restart state=%q want running", p.timers[id].Status)
+	}
+}
+
+func TestWindowDestroyGDIRejectsNullAndZeroHandles(t *testing.T) {
+	// The loop exit path calls destroyGDI even when ensureWindow failed (no
+	// fonts created) or after a font creation returned NULL. Both must be
+	// safe and must clear the cached handles.
+	b := &winBackend{
+		fontTitle:       0,
+		fontSmall:       12345,
+		fontButton:      0,
+		rowButtons:      []uintptr{0, 0},
+		snoozeButtons:   []uintptr{0},
+		allButton:       0,
+		allSnoozeButton: 0,
+	}
+	b.destroyGDI()
+	if b.fontTitle != 0 || b.fontSmall != 0 || b.fontButton != 0 {
+		t.Fatalf("fonts not cleared: %d/%d/%d", b.fontTitle, b.fontSmall, b.fontButton)
+	}
+	if len(b.rowButtons) != 0 || len(b.snoozeButtons) != 0 || b.allButton != 0 || b.allSnoozeButton != 0 {
+		t.Fatalf("buttons not cleared: %#v %#v %d %d", b.rowButtons, b.snoozeButtons, b.allButton, b.allSnoozeButton)
 	}
 }
 

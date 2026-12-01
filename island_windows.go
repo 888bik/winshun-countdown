@@ -32,6 +32,7 @@ const (
 	islandSWPShowWindow = 0x0040
 	islandSWPNoActivate = 0x0010
 	islandSWPNoZOrder   = 0x0004
+	islandSWPNoSize     = 0x0001
 	islandWheelDelta    = 120
 	islandBaseWidth     = islandCollapsedWidth
 	islandBaseHeight    = 36
@@ -97,6 +98,8 @@ var (
 	islandProcReleaseDC            = islandUser32.NewProc("ReleaseDC")
 	islandProcGetTextExtentPoint32 = islandGDI32.NewProc("GetTextExtentPoint32W")
 	islandProcUpdateLayeredWindow  = islandUser32.NewProc("UpdateLayeredWindow")
+	islandProcMonitorFromWindow    = islandUser32.NewProc("MonitorFromWindow")
+	islandProcGetMonitorInfoW      = islandUser32.NewProc("GetMonitorInfoW")
 	islandProcCreateDIBSection     = islandGDI32.NewProc("CreateDIBSection")
 	islandProcCreateCompatibleDC   = islandGDI32.NewProc("CreateCompatibleDC")
 	islandProcDeleteDC             = islandGDI32.NewProc("DeleteDC")
@@ -507,7 +510,11 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmDpiChanged:
 			b.dpi = b.getDPI()
+			// The suggested rect comes from the monitor that moved to a new
+			// DPI; refresh the cached work area before repositioning.
 			b.layout()
+			x, y := b.islandTopPoint(b.width)
+			islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(x), uintptr(y), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize|islandSWPShowWindow)
 			return 0
 		case wmMouseWheel:
 			delta := int16(uint16(wParam >> 16))
@@ -753,6 +760,35 @@ func (b *islandWinBackend) islandModelVisible() bool {
 	return b.islandModel().Visible
 }
 
+// islandTopCenter centers width on top of a monitor work area. Negative
+// left coordinates (a secondary monitor left of the primary) are kept as-is.
+func islandTopCenter(work rect, width int) (int, int) {
+	x, _ := centerPositionInArea(int(work.left), int(work.top), int(work.right), int(work.bottom), width, 1)
+	return x, int(work.top)
+}
+
+// islandWorkArea returns the work area of the monitor the island window is
+// currently on. It falls back to the primary screen metrics when the monitor
+// APIs are unavailable.
+func (b *islandWinBackend) islandWorkArea() rect {
+	monitor, _, _ := islandProcMonitorFromWindow.Call(b.hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	if monitor != 0 {
+		info := monitorInfo{cbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+		if ok, _, _ := islandProcGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
+			return info.rcWork
+		}
+	}
+	screenW, _, _ := islandProcGetSystemMetrics.Call(0)
+	screenH, _, _ := islandProcGetSystemMetrics.Call(1)
+	return rect{right: int32(screenW), bottom: int32(screenH)}
+}
+
+// islandTopPoint is the single source of truth for the island position used
+// by both SetWindowPos and UpdateLayeredWindow.
+func (b *islandWinBackend) islandTopPoint(width int) (int, int) {
+	return islandTopCenter(b.islandWorkArea(), width)
+}
+
 func (b *islandWinBackend) applyIslandSize(width, height, corner int) {
 	if b.hwnd == 0 {
 		return
@@ -764,9 +800,7 @@ func (b *islandWinBackend) applyIslandSize(width, height, corner int) {
 		return
 	}
 	b.width, b.height, b.corner = width, height, corner
-	screenW, _, _ := islandProcGetSystemMetrics.Call(0)
-	x := (int(screenW) - b.width) / 2
-	y := 0
+	x, y := b.islandTopPoint(b.width)
 	// No window region: the rounded shape now comes from the DIB's
 	// per-pixel alpha, and WM_NCHITTEST keeps the transparent corners
 	// click-through.
@@ -1424,8 +1458,8 @@ func (b *islandWinBackend) present() {
 	if b.hwnd == 0 || b.dibDC == 0 || b.width <= 0 || b.height <= 0 {
 		return
 	}
-	screenW, _, _ := islandProcGetSystemMetrics.Call(0)
-	dst := point{x: int32((int(screenW) - b.width) / 2), y: 0}
+	x, y := b.islandTopPoint(b.width)
+	dst := point{x: int32(x), y: int32(y)}
 	size := islandSize{cx: int32(b.width), cy: int32(b.height)}
 	src := point{x: 0, y: 0}
 	blend := islandBlendFunction{blendOp: islandACSrcOver, blendFlags: 0, sourceConstantAlpha: byte(b.alpha), alphaFormat: islandACSrcAlpha}
