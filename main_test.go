@@ -747,22 +747,30 @@ func TestAnimationEasingAndReverse(t *testing.T) {
 	now := fixedNow()
 	var a animation
 	a.begin(animEnter, now, animationEnterDuration, 0, 1)
-	if got, done := a.progress(now); got != 0 || done {
-		t.Fatalf("start = %v %v", got, done)
+	raw, done := a.rawProgress(now)
+	alpha, y := animationFrame(raw, a.from, a.to, 100, 16)
+	if raw != 0 || done || alpha != 0 || y != 116 {
+		t.Fatalf("enter start = raw %v done %v alpha %d y %d", raw, done, alpha, y)
 	}
-	if got, done := a.progress(now.Add(animationEnterDuration / 2)); got <= 0 || got >= 1 || done {
-		t.Fatalf("mid = %v %v", got, done)
+	raw, done = a.rawProgress(now.Add(animationEnterDuration / 2))
+	alpha, y = animationFrame(raw, a.from, a.to, 100, 16)
+	if raw <= 0 || raw >= 1 || done || alpha <= 0 || alpha >= 255 {
+		t.Fatalf("enter mid = raw %v done %v alpha %d y %d", raw, done, alpha, y)
 	}
-	if got, done := a.progress(now.Add(animationEnterDuration)); got != 1 || !done {
-		t.Fatalf("end = %v %v", got, done)
+	raw, done = a.rawProgress(now.Add(animationEnterDuration))
+	alpha, y = animationFrame(raw, a.from, a.to, 100, 16)
+	if raw != 1 || !done || alpha != 255 || y != 100 {
+		t.Fatalf("enter end = raw %v done %v alpha %d y %d", raw, done, alpha, y)
 	}
 	a.begin(animExit, now, animationExitDuration, 1, 0)
-	if got, done := a.progress(now.Add(animationExitDuration / 2)); got <= 0 || got >= 1 || done {
-		t.Fatalf("exit mid = %v %v", got, done)
+	raw, done = a.rawProgress(now.Add(animationExitDuration / 2))
+	alpha, y = animationFrame(raw, a.from, a.to, 100, 16)
+	if raw <= 0 || raw >= 1 || done || alpha <= 0 || alpha >= 255 || y < 100 || y > 116 {
+		t.Fatalf("exit mid = raw %v done %v alpha %d y %d", raw, done, alpha, y)
 	}
 	a.begin(animEnter, now, 0, 0, 1)
-	if got, done := a.progress(now); got != 1 || !done {
-		t.Fatalf("zero duration = %v %v", got, done)
+	if raw, done := a.rawProgress(now); raw != 1 || !done {
+		t.Fatalf("zero duration = %v %v", raw, done)
 	}
 }
 
@@ -770,34 +778,39 @@ func TestAnimationProgressMonotonicAtFrameIntervals(t *testing.T) {
 	now := fixedNow()
 	var enter animation
 	enter.begin(animEnter, now, animationEnterDuration, 0, 1)
-	previous := -1.0
+	previous := -1
 	step := time.Duration(animationFrameInterval) * time.Millisecond
 	for elapsed := time.Duration(0); elapsed <= animationEnterDuration; elapsed += step {
-		value, _ := enter.progress(now.Add(elapsed))
-		if value < previous {
-			t.Fatalf("enter animation moved backwards at %s: %v < %v", elapsed, value, previous)
+		raw, _ := enter.rawProgress(now.Add(elapsed))
+		alpha, _ := animationFrame(raw, enter.from, enter.to, 100, 16)
+		if alpha < previous {
+			t.Fatalf("enter animation moved backwards at %s: %d < %d", elapsed, alpha, previous)
 		}
-		previous = value
+		previous = alpha
 	}
-	if previous != 1 {
-		value, done := enter.progress(now.Add(animationEnterDuration))
-		if !done || value != 1 {
-			t.Fatalf("enter animation final state = %v, done=%v", value, done)
+	if previous != 255 {
+		raw, done := enter.rawProgress(now.Add(animationEnterDuration))
+		alpha, _ := animationFrame(raw, enter.from, enter.to, 100, 16)
+		if !done || alpha != 255 {
+			t.Fatalf("enter animation final state = alpha %d, done=%v", alpha, done)
 		}
 	}
 
 	var exit animation
 	exit.begin(animExit, now, animationExitDuration, 1, 0)
-	previous = 2
+	previous = 256
 	for elapsed := time.Duration(0); elapsed <= animationExitDuration; elapsed += step {
-		value, _ := exit.progress(now.Add(elapsed))
-		if value > previous {
-			t.Fatalf("exit animation moved backwards at %s: %v > %v", elapsed, value, previous)
+		raw, _ := exit.rawProgress(now.Add(elapsed))
+		alpha, _ := animationFrame(raw, exit.from, exit.to, 100, 16)
+		if alpha > previous {
+			t.Fatalf("exit animation moved backwards at %s: %d > %d", elapsed, alpha, previous)
 		}
-		previous = value
+		previous = alpha
 	}
-	if value, done := exit.progress(now.Add(animationExitDuration)); value != 0 || !done {
-		t.Fatalf("exit animation final state = %v, done=%v", value, done)
+	raw, done := exit.rawProgress(now.Add(animationExitDuration))
+	alpha, _ := animationFrame(raw, exit.from, exit.to, 100, 16)
+	if alpha != 0 || !done {
+		t.Fatalf("exit animation final state = alpha %d, done=%v", alpha, done)
 	}
 }
 

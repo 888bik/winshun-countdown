@@ -7,31 +7,45 @@ import (
 )
 
 func TestAnimationFrameEnterStartsBelowAndLandsOnBase(t *testing.T) {
-	alpha, y := animationFrame(animEnter, 0, 100, 16)
+	alpha, y := animationFrame(0, 0, 1, 100, 16)
 	if alpha != 0 || y != 116 {
 		t.Fatalf("enter t=0: alpha=%d y=%d, want (0, 116)", alpha, y)
 	}
-	alpha, y = animationFrame(animEnter, 1, 100, 16)
+	alpha, y = animationFrame(1, 0, 1, 100, 16)
 	if alpha != 255 || y != 100 {
 		t.Fatalf("enter t=1: alpha=%d y=%d, want (255, 100)", alpha, y)
 	}
 }
 
 func TestAnimationFrameExitStartsAtBaseAndSlidesDown(t *testing.T) {
-	alpha, y := animationFrame(animExit, 0, 100, 16)
+	alpha, y := animationFrame(0, 1, 0, 100, 16)
 	if alpha != 255 || y != 100 {
 		t.Fatalf("exit t=0: alpha=%d y=%d, want (255, 100) - no jump on first frame", alpha, y)
 	}
-	alpha, y = animationFrame(animExit, 1, 100, 16)
+	alpha, y = animationFrame(1, 1, 0, 100, 16)
 	if alpha != 0 || y != 116 {
 		t.Fatalf("exit t=1: alpha=%d y=%d, want (0, 116)", alpha, y)
 	}
 }
 
 func TestAnimationFrameExitFadesVisiblyByMidpoint(t *testing.T) {
-	alpha, _ := animationFrame(animExit, 0.5, 100, 16)
+	alpha, _ := animationFrame(0.5, 1, 0, 100, 16)
 	if alpha >= 128 {
 		t.Fatalf("exit midpoint alpha=%d, want < 128 (easeOutCubic fades early)", alpha)
+	}
+}
+
+func TestAnimationFrameInterruptedStartsFromCurrentVisibility(t *testing.T) {
+	// A new expiry during a fade-out must resume from the current alpha, not
+	// snap to fully invisible (old fixed-from behaviour flashed).
+	alpha, y := animationFrame(0, 0.5, 0, 100, 16)
+	if alpha != 127 || y != 108 {
+		t.Fatalf("exit from=0.5 t=0: alpha=%d y=%d, want (127, 108)", alpha, y)
+	}
+	// Hiding during a half-done fade-in must resume from that alpha too.
+	alpha, y = animationFrame(0, 0.4, 1, 100, 16)
+	if alpha != 102 || y != 109 {
+		t.Fatalf("enter from=0.4 t=0: alpha=%d y=%d, want (102, 109)", alpha, y)
 	}
 }
 

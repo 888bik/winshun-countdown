@@ -678,7 +678,7 @@ func (b *winBackend) stepAnimation() {
 	raw, done := b.anim.rawProgress(time.Now())
 	offset := int(16 * float64(b.dpi) / 96)
 	var y int
-	b.alpha, y = animationFrame(b.anim.kind, raw, b.baseY, offset)
+	b.alpha, y = animationFrame(raw, b.anim.from, b.anim.to, b.baseY, offset)
 	procSetLayeredWindowAttributes.Call(b.hwnd, 0, uintptr(b.alpha), 2)
 	procSetWindowPos.Call(b.hwnd, 0, uintptr(b.baseX), uintptr(y), 0, 0, swpNoZOrder|swpNoActivate|swpNoSize)
 	if done {

@@ -56,25 +56,6 @@ func (a *animation) begin(kind int, now time.Time, duration time.Duration, from,
 	a.to = to
 }
 
-// progress returns the eased scalar at now, and whether the animation is done.
-func (a *animation) progress(now time.Time) (float64, bool) {
-	if a.kind == animNone {
-		return a.to, true
-	}
-	if a.duration <= 0 {
-		return a.to, true
-	}
-	elapsed := now.Sub(a.start)
-	if elapsed >= a.duration {
-		return a.to, true
-	}
-	raw := float64(elapsed) / float64(a.duration)
-	// Both directions ease out now: the exit fades visibly from the first
-	// frame instead of lingering then snapping away. Only the popup uses
-	// this animation type; the island has its own spring.
-	return a.from + (a.to-a.from)*easeOutCubic(raw), false
-}
-
 // rawProgress exposes the un-eased timeline so the Win32 backend can derive
 // alpha and Y through animationFrame, keeping the frame math in one place.
 func (a *animation) rawProgress(now time.Time) (float64, bool) {
@@ -89,14 +70,12 @@ func (a *animation) rawProgress(now time.Time) (float64, bool) {
 }
 
 // animationFrame converts a raw timeline position into the popup's alpha and
-// screen Y. Enter slides up from baseY+offset into baseY; exit slides back down
-// from baseY to baseY+offset, mirrored around the same eased curve.
-func animationFrame(kind int, t float64, baseY, offset int) (alpha, y int) {
-	eased := easeOutCubic(clamp01(t))
-	value := eased
-	if kind == animExit {
-		value = 1 - eased
-	}
+// screen Y. Visibility is interpolated from `from` to `to`, so an interrupted
+// animation resumes from the current alpha instead of snapping. Enter uses
+// 0->1 (slides up from baseY+offset into baseY); exit uses 1->0 (slides back
+// down to baseY+offset). Both share the same easeOutCubic curve.
+func animationFrame(t, from, to float64, baseY, offset int) (alpha, y int) {
+	value := from + (to-from)*easeOutCubic(clamp01(t))
 	alpha = int(255 * value)
 	y = baseY + int(float64(offset)*(1-value))
 	return
