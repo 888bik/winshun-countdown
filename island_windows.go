@@ -21,6 +21,7 @@ type islandColors struct {
 	bg, title, secondary, div, orange uint32
 	panelBorder, cardBg, cardBorder   uint32
 	hoverBorder, pillBg, pillBorder   uint32
+	pressedBorder, pressedCardBg      uint32
 }
 
 // islandPalette returns the fixed island palette for the given theme.
@@ -28,31 +29,35 @@ type islandColors struct {
 func islandPalette(dark bool) islandColors {
 	if dark {
 		return islandColors{
-			bg:          0x00271811, // #111827
-			title:       0x00FFFFFF, // #FFFFFF
-			secondary:   0x00AFA39C, // #9CA3AF
-			div:         0x0037291F, // #1F2937
-			orange:      0x001673F9, // #F97316
-			panelBorder: 0x0063554B, // #4B5563
-			cardBg:      0x0037291F, // #1F2937
-			cardBorder:  0x00515137, // #374151
-			hoverBorder: 0x0063554B, // #4B5563
-			pillBg:      0x0037291F, // #1F2937
-			pillBorder:  0x00515137, // #374151
+			bg:            0x00271811, // #111827
+			title:         0x00FFFFFF, // #FFFFFF
+			secondary:     0x00AFA39C, // #9CA3AF
+			div:           0x0037291F, // #1F2937
+			orange:        0x001673F9, // #F97316
+			panelBorder:   0x0063554B, // #4B5563
+			cardBg:        0x0037291F, // #1F2937
+			cardBorder:    0x00515137, // #374151
+			hoverBorder:   0x0063554B, // #4B5563
+			pillBg:        0x0037291F, // #1F2937
+			pillBorder:    0x00515137, // #374151
+			pressedBorder: 0x0080726B, // #6B7280 (one step past hover)
+			pressedCardBg: 0x00515137, // #374151
 		}
 	}
 	return islandColors{
-		bg:          0x00FBFAF9, // #F9FAFB
-		title:       0x00182711, // #111827
-		secondary:   0x0080726B, // #6B7280
-		div:         0x00EBE7E5, // #E5E7EB
-		orange:      0x000C58EA, // #EA580C
-		panelBorder: 0x00EBE7E5, // #E5E7EB
-		cardBg:      0x00FFFFFF, // #FFFFFF
-		cardBorder:  0x00EBE7E5, // #E5E7EB
-		hoverBorder: 0x00DBD5D1, // #D1D5DB
-		pillBg:      0x00FFFFFF, // #FFFFFF
-		pillBorder:  0x00EBE7E5, // #E5E7EB
+		bg:            0x00FBFAF9, // #F9FAFB
+		title:         0x00182711, // #111827
+		secondary:     0x0080726B, // #6B7280
+		div:           0x00EBE7E5, // #E5E7EB
+		orange:        0x000C58EA, // #EA580C
+		panelBorder:   0x00EBE7E5, // #E5E7EB
+		cardBg:        0x00FFFFFF, // #FFFFFF
+		cardBorder:    0x00EBE7E5, // #E5E7EB
+		hoverBorder:   0x00DBD5D1, // #D1D5DB
+		pillBg:        0x00FFFFFF, // #FFFFFF
+		pillBorder:    0x00EBE7E5, // #E5E7EB
+		pressedBorder: 0x00AFA39C, // #9CA3AF (darker than hover, visible on white)
+		pressedCardBg: 0x00F6F4F3, // #F3F4F6
 	}
 }
 
@@ -209,6 +214,9 @@ type islandWinBackend struct {
 	mouseTracking    bool
 	hoverRow         int
 	hoverHalf        int
+	pressed          bool
+	pressedRow       int
+	pressedHalf      int
 	leavingID        string
 	leavingAction    string
 	leaveStart       time.Time
@@ -217,7 +225,9 @@ type islandWinBackend struct {
 	collapsedText    string
 	collapsedExtra   int
 	collapsedPending bool
-	anim             animation
+	spring           spring
+	animLast         time.Time
+	animKind         int
 	animating        bool
 	alpha            int
 	corner           int
@@ -242,8 +252,8 @@ type islandWinBackend struct {
 	// GDI objects for the fixed island colours, created once by ensureGDI
 	// and deleted by destroyGDI when the message loop exits. paint only
 	// selects them in and out, never deletes them.
-	brushBg, brushDiv, brushCard, brushPill    uintptr
-	penOutline, penCard, penCardHover, penPill uintptr
+	brushBg, brushDiv, brushCard, brushPill, brushCardPressed  uintptr
+	penOutline, penCard, penCardHover, penPill, penCardPressed uintptr
 	// Last alpha applied by the breathing pulse (-1: none yet). The pulse
 	// skips the system call while the value is unchanged and no size
 	// animation is running.
@@ -307,7 +317,7 @@ type islandSize struct {
 }
 
 func newIslandBackend(callbacks islandCallbacks) islandBackend {
-	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, lastPulseAlpha: -1, alpha: 255, dark: true, colors: islandPalette(true)}
+	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, pressedRow: -1, pressedHalf: -1, lastPulseAlpha: -1, alpha: 255, dark: true, colors: islandPalette(true)}
 	go b.loop()
 	<-b.ready
 	return b
@@ -500,7 +510,7 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			return 0
 		case islandWMMouseLeave:
 			b.mouseTracking = false
-			b.clearHover()
+			b.onPointerLeave()
 			islandProcSetTimer.Call(hwnd, islandTimerLeave, 300, 0)
 			return 0
 		case wmTimer:
@@ -508,15 +518,16 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			case islandTimerLeave:
 				islandProcKillTimer.Call(hwnd, islandTimerLeave)
 				if !b.pointerInside() {
-					b.clearHover()
+					b.onPointerLeave()
 					b.expanded = false
 					b.invalidateModel()
 					b.startIslandAnimation(animExit)
 				}
 			case islandTimerPulse:
-				// Warm orange breathing pulse while at least one timer awaits acknowledgement.
-				phase := float64(time.Now().UnixNano()%int64(1400*time.Millisecond)) / float64(1400*time.Millisecond)
-				alpha := byte(245 + int(10*(0.5+0.5*math.Sin(phase*2*math.Pi))))
+				// Gentle breathing pulse while at least one timer awaits acknowledgement.
+				// 250..255 over 2s: no whole-window flicker.
+				phase := float64(time.Now().UnixNano()%int64(2000*time.Millisecond)) / float64(2000*time.Millisecond)
+				alpha := byte(250 + int(5*(0.5+0.5*math.Sin(phase*2*math.Pi))))
 				// The byte value repeats across ticks; skip the system call
 				// while it is unchanged and no size animation is
 				// rewriting alpha in the meantime.
@@ -528,10 +539,18 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 					b.present()
 				}
 			case islandTimerAnim:
-				progress, done := b.anim.progress(time.Now())
-				alpha := byte(237 + int(18*progress))
-				if b.anim.kind == animExit {
-					alpha = byte(255 - int(18*progress))
+				now := time.Now()
+				dt := now.Sub(b.animLast)
+				if dt < 0 {
+					dt = 0
+				}
+				b.animLast = now
+				done := b.spring.step(dt)
+				progress := b.spring.x // unclamped: the spring's overshoot is the bounce
+				frame := clamp01(progress)
+				alpha := byte(237 + int(18*frame))
+				if b.animKind == animExit {
+					alpha = byte(255 - int(18*frame))
 				}
 				// The frame alpha is picked up by the render that
 				// applyAnimFrame triggers through InvalidateRect.
@@ -592,7 +611,11 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			}
 			b.layout()
 			return 0
+		case wmLButtonDown:
+			b.pressAt(int(int16(lParam)), int(int16(lParam>>16)))
+			return 0
 		case wmLButtonUp:
+			b.releasePress()
 			b.handleClick(int(int16(lParam)), int(int16(lParam>>16)))
 			return 0
 		case wmDestroy:
@@ -626,8 +649,22 @@ func (b *islandWinBackend) startIslandAnimation(kind int) {
 		return
 	}
 	// A new animation starts from the current size, so reversing mid-flight
-	// (hover back in during collapse) stays smooth instead of jumping.
+	// (hover back in during collapse) stays smooth instead of jumping: the
+	// spring keeps the current position and flips velocity into the new
+	// segment's coordinates.
+	reversing := b.animating && b.animKind != kind
+	oldX, oldV := b.spring.x, b.spring.v
 	b.cancelIslandAnimation()
+	spec := islandExpandSpring
+	if kind == animExit {
+		spec = islandCollapseSpring
+	}
+	b.spring = newSpring(spec.stiffness, spec.damping, spec.mass)
+	if reversing {
+		b.spring.reset(1-oldX, -oldV, 1)
+	} else {
+		b.spring.reset(0, 0, 1)
+	}
 	toW, toH, toC := b.islandTargetSize()
 	fromC := b.corner
 	if fromC == 0 {
@@ -635,27 +672,34 @@ func (b *islandWinBackend) startIslandAnimation(kind int) {
 	}
 	b.animFromW, b.animFromH, b.animFromC = b.width, b.height, fromC
 	b.animToW, b.animToH, b.animToC = toW, toH, toC
-	duration := animationEnterDuration
-	if kind == animExit {
-		duration = animationExitDuration
-	}
-	b.anim.begin(kind, time.Now(), duration, 0, 1)
+	b.animKind = kind
+	b.animLast = time.Now()
 	b.animating = true
-	islandProcSetTimer.Call(b.hwnd, 3, animationFrameInterval, 0)
+	islandProcSetTimer.Call(b.hwnd, islandTimerAnim, animationFrameInterval, 0)
 }
 
 func (b *islandWinBackend) cancelIslandAnimation() {
 	if b.hwnd != 0 && b.animating {
-		islandProcKillTimer.Call(b.hwnd, 3)
+		islandProcKillTimer.Call(b.hwnd, islandTimerAnim)
 	}
 	b.animating = false
-	b.anim.stop()
+	b.animKind = animNone
+	b.spring.v = 0
 }
 
 func (b *islandWinBackend) applyAnimFrame(progress float64) {
 	w := b.animFromW + int(float64(b.animToW-b.animFromW)*progress)
 	h := b.animFromH + int(float64(b.animToH-b.animFromH)*progress)
 	c := b.animFromC + int(float64(b.animToC-b.animFromC)*progress)
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	if c < 1 {
+		c = 1
+	}
 	b.applyIslandSize(w, h, c)
 }
 
@@ -689,6 +733,7 @@ func (b *islandWinBackend) hideOnGUI() {
 	// collapsing/hiding mid-animation. Settle it before hiding.
 	b.finishLeave()
 	b.clearHover()
+	b.releasePress()
 	b.visible.Store(false)
 	b.expanded = false
 	b.scroll = 0
@@ -954,6 +999,9 @@ func (b *islandWinBackend) ensureGDI() {
 	if b.brushPill == 0 {
 		b.brushPill, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.pillBg))
 	}
+	if b.brushCardPressed == 0 {
+		b.brushCardPressed, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.pressedCardBg))
+	}
 	if b.penOutline == 0 {
 		b.penOutline, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.panelBorder))
 	}
@@ -966,18 +1014,21 @@ func (b *islandWinBackend) ensureGDI() {
 	if b.penPill == 0 {
 		b.penPill, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.pillBorder))
 	}
+	if b.penCardPressed == 0 {
+		b.penCardPressed, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.pressedBorder))
+	}
 }
 
 // destroyGDI deletes the cached GDI objects. Only call it after the
 // message loop ends, when no paint can have one selected.
 func (b *islandWinBackend) destroyGDI() {
-	for _, obj := range []uintptr{b.brushBg, b.brushDiv, b.brushCard, b.brushPill, b.penOutline, b.penCard, b.penCardHover, b.penPill} {
+	for _, obj := range []uintptr{b.brushBg, b.brushDiv, b.brushCard, b.brushPill, b.brushCardPressed, b.penOutline, b.penCard, b.penCardHover, b.penPill, b.penCardPressed} {
 		if obj != 0 {
 			islandProcDeleteObject.Call(obj)
 		}
 	}
-	b.brushBg, b.brushDiv, b.brushCard, b.brushPill = 0, 0, 0, 0
-	b.penOutline, b.penCard, b.penCardHover, b.penPill = 0, 0, 0, 0
+	b.brushBg, b.brushDiv, b.brushCard, b.brushPill, b.brushCardPressed = 0, 0, 0, 0, 0
+	b.penOutline, b.penCard, b.penCardHover, b.penPill, b.penCardPressed = 0, 0, 0, 0, 0
 }
 
 func (b *islandWinBackend) trackMouse() {
@@ -1012,6 +1063,45 @@ func (b *islandWinBackend) clearHover() {
 	}
 }
 
+// pressAt records the pressed row/half (or the collapsed pill when row is -1)
+// and repaints immediately. Press feedback is instantaneous and is never
+// timed or gated by the animations setting.
+func (b *islandWinBackend) pressAt(x, y int) {
+	row, half := -1, -1
+	if b.expanded && b.leavingID == "" {
+		row, half = islandHoverTarget(
+			x, y, b.scale(58), b.scale(islandRowHeight), len(b.visibleItems()),
+			b.scale(islandActionStartX), b.scale(islandActionSplitX),
+		)
+	}
+	b.pressed, b.pressedRow, b.pressedHalf = true, row, half
+	if b.hwnd != 0 {
+		islandProcInvalidateRect.Call(b.hwnd, 0, 0)
+		// The collapsed pill dims by alpha rather than by a new fill.
+		if !b.expanded {
+			b.alpha = 235
+			b.present()
+		}
+	}
+}
+
+func (b *islandWinBackend) releasePress() {
+	if !b.pressed {
+		return
+	}
+	b.pressed, b.pressedRow, b.pressedHalf = false, -1, -1
+	if b.hwnd != 0 {
+		b.alpha = 255
+		b.lastPulseAlpha = 255
+		islandProcInvalidateRect.Call(b.hwnd, 0, 0)
+	}
+}
+
+func (b *islandWinBackend) onPointerLeave() {
+	b.clearHover()
+	b.releasePress()
+}
+
 func (b *islandWinBackend) updateHover(x, y int) {
 	if !b.expanded || b.leavingID != "" {
 		b.clearHover()
@@ -1039,7 +1129,7 @@ func (b *islandWinBackend) startLeave(id, action string) {
 	b.leaveStart = time.Now()
 	b.leaveProgress = 0
 	b.invalidateLeaving()
-	b.clearHover()
+	b.onPointerLeave()
 	islandProcSetTimer.Call(b.hwnd, islandTimerLeaveRow, 16, 0)
 }
 
@@ -1312,12 +1402,15 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 			// changes on hover; the card surface stays put so the small
 			// action pill is the single hover target.
 			cardPen := b.penCard
-			if visibleIndex == b.hoverRow && b.leavingID == "" {
+			cardBrush := b.brushCard
+			if b.pressed && b.pressedRow == visibleIndex && b.leavingID == "" {
+				cardPen, cardBrush = b.penCardPressed, b.brushCardPressed
+			} else if visibleIndex == b.hoverRow && b.leavingID == "" {
 				cardPen = b.penCardHover
 			}
-			if b.brushCard != 0 && cardPen != 0 {
+			if cardBrush != 0 && cardPen != 0 {
 				oldPen, _, _ := islandProcSelectObject.Call(hdc, cardPen)
-				oldBrush, _, _ := islandProcSelectObject.Call(hdc, b.brushCard)
+				oldBrush, _, _ := islandProcSelectObject.Call(hdc, cardBrush)
 				islandProcRoundRect.Call(hdc, uintptr(cardLeft), uintptr(cardTop), uintptr(cardRight), uintptr(cardBottom), uintptr(cardCorner), uintptr(cardCorner))
 				islandProcSelectObject.Call(hdc, oldBrush)
 				islandProcSelectObject.Call(hdc, oldPen)
@@ -1350,14 +1443,20 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 			}
 			firstRect := rect{left: int32(b.scale(islandActionStartX)), top: cardTop, right: int32(b.scale(islandActionSplitX)), bottom: cardBottom}
 			secondRect := rect{left: int32(b.scale(islandActionSplitX)), top: cardTop, right: cardRight - int32(scaleInt(b.dpi, 8)), bottom: cardBottom}
-			if visibleIndex == b.hoverRow && b.leavingID == "" && (b.hoverHalf == 0 || b.hoverHalf == 1) {
+			pillHalf := -1
+			if b.pressed && b.pressedRow == visibleIndex {
+				pillHalf = b.pressedHalf
+			} else if visibleIndex == b.hoverRow {
+				pillHalf = b.hoverHalf
+			}
+			if b.leavingID == "" && (pillHalf == 0 || pillHalf == 1) {
 				// The label is centred in its own action zone and the pill
 				// is centred on the label (6px padding each side), clamped
 				// inside the zone so it never reaches into the other
 				// action's label. The previous right-aligned pill put all
 				// its padding on the left and overlapped the first action.
 				label, zone := left, firstRect
-				if b.hoverHalf == 1 {
+				if pillHalf == 1 {
 					label, zone = right, secondRect
 				}
 				pad := int32(scaleInt(b.dpi, 6))
@@ -1368,7 +1467,7 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 					left: textLeft - pad, top: cardTop + (cardBottom-cardTop-pillHeight)/2,
 					right: textLeft + textW + pad, bottom: cardTop + (cardBottom-cardTop-pillHeight)/2 + pillHeight,
 				}
-				if b.hoverHalf == 0 {
+				if pillHalf == 0 {
 					if pillRect.right > firstRect.right-2 {
 						pillRect.right = firstRect.right - 2
 					}
