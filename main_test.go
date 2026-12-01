@@ -2894,3 +2894,35 @@ func TestIslandOpenListUsesExistingToastQueryBridge(t *testing.T) {
 		t.Fatalf("open list bridge missing setQuery payload: %s", raw)
 	}
 }
+
+func TestParseDrawItemStruct(t *testing.T) {
+	var raw [64]byte
+	put32 := func(off int, v uint32) {
+		raw[off] = byte(v)
+		raw[off+1] = byte(v >> 8)
+		raw[off+2] = byte(v >> 16)
+		raw[off+3] = byte(v >> 24)
+	}
+	put32(0, 4)           // CtlType = ODT_BUTTON
+	put32(4, 1000)        // CtlID
+	put32(24, 0x1A2B3C4D) // hwndItem low dword
+	put32(28, 0)          // hwndItem high dword
+	put32(32, 0x5E6F7081) // hDC low dword
+	put32(36, 0)          // hDC high dword
+	id, hwnd, hdc := parseDrawItemStruct(raw[:])
+	if id != 1000 {
+		t.Fatalf("id = %d, want 1000", id)
+	}
+	if hwnd != 0x1A2B3C4D {
+		t.Fatalf("hwnd = %#x, want %#x", hwnd, uintptr(0x1A2B3C4D))
+	}
+	if hdc != 0x5E6F7081 {
+		t.Fatalf("hdc = %#x, want %#x", hdc, uintptr(0x5E6F7081))
+	}
+
+	// Short buffers decode to zero instead of panicking.
+	id, hwnd, hdc = parseDrawItemStruct([]byte{1, 2, 3})
+	if id != 0 || hwnd != 0 || hdc != 0 {
+		t.Fatalf("short buffer: got (%d, %#x, %#x), want zeros", id, hwnd, hdc)
+	}
+}

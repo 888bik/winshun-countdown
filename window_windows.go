@@ -203,10 +203,6 @@ var (
 	procFillRgn                      = gdi32.NewProc("FillRgn")
 	procFrameRgn                     = gdi32.NewProc("FrameRgn")
 	procGetWindowTextW               = user32.NewProc("GetWindowTextW")
-	procGetDlgCtrlID                 = user32.NewProc("GetDlgCtrlID")
-	procEnumChildWindows             = user32.NewProc("EnumChildWindows")
-	procGetDC                        = user32.NewProc("GetDC")
-	procReleaseDC                    = user32.NewProc("ReleaseDC")
 	activeWindowBackend              *winBackend
 	windowClassRegistered            bool
 	windowClassRegistrationAttempted bool
@@ -979,27 +975,10 @@ func (b *winBackend) paint() {
 	}
 }
 
-func (b *winBackend) drawButtonByID(id int) {
-	// Find the live button HWND by control id: the button set is rebuilt in
-	// layout() whenever the page scrolls, so cached slices can be stale.
-	var button uintptr
-	cb := syscall.NewCallback(func(h, _ uintptr) uintptr {
-		cid, _, _ := procGetDlgCtrlID.Call(h)
-		if int(cid) == id {
-			button = h
-			return 0
-		}
-		return 1
-	})
-	procEnumChildWindows.Call(b.hwnd, cb, 0)
-	if button == 0 {
+func (b *winBackend) drawButtonByID(id int, button, hdc uintptr) {
+	if button == 0 || hdc == 0 {
 		return
 	}
-	hdc, _, _ := procGetDC.Call(button)
-	if hdc == 0 {
-		return
-	}
-	defer procReleaseDC.Call(button, hdc)
 	var r rect
 	procGetClientRect.Call(button, uintptr(unsafe.Pointer(&r)))
 	if r.right <= r.left || r.bottom <= r.top {
@@ -1028,7 +1007,9 @@ func (b *winBackend) drawButtonByID(id int) {
 	if region == 0 {
 		return
 	}
-	old, _, _ := procSelectObject.Call(hdc, region)
+	// FillRgn/FrameRgn take the region directly. A fresh DC has no selected
+	// region, so SelectObject would return NULL and leave the region selected,
+	// making DeleteObject fail and leaking one HRGN per button paint.
 	if fill != 0 {
 		procFillRgn.Call(hdc, region, fill)
 	} else {
@@ -1051,9 +1032,6 @@ func (b *winBackend) drawButtonByID(id int) {
 	if b.fontButton != 0 {
 		b.drawText(hdc, label, r, b.fontButton, color, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
 	}
-	procSelectObject.Call(hdc, old)
-	// 'old' is the previously selected object (NULL for a fresh region);
-	// restore it, then delete the region we created.
 	procDeleteObject.Call(region)
 }
 
@@ -1113,12 +1091,12 @@ func windowProc(hwnd, message, wParam, lParam uintptr) uintptr {
 		b.paint()
 		return 0
 	case wmDrawItem:
-		// WM_DRAWITEM: ctlID is the second DWORD of DRAWITEMSTRUCT. Find the
-		// live button HWND by id so rebuilt buttons after scroll draw right.
-		var raw [8]byte
-		procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&raw[0])), lParam, 8)
-		id := int(uint32(raw[4]) | uint32(raw[5])<<8 | uint32(raw[6])<<16 | uint32(raw[7])<<24)
-		b.drawButtonByID(id)
+		// DRAWITEMSTRUCT (amd64): hwndItem at 24, hDC at 32. Use them
+		// directly instead of enumerating children / GetDC per paint.
+		var raw [64]byte
+		procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&raw[0])), lParam, 64)
+		id, hwndItem, itemDC := parseDrawItemStruct(raw[:])
+		b.drawButtonByID(id, hwndItem, itemDC)
 		return 1
 	case wmNCHitTest:
 		var pt point

@@ -261,6 +261,22 @@ func formatEndedSuffix(t time.Time) string {
 	return "已结束 · " + t.Format("15:04")
 }
 
+// parseDrawItemStruct decodes the amd64 DRAWITEMSTRUCT handed to WM_DRAWITEM.
+// The plugin is built for amd64 only; the fields we need are CtlID at byte 4,
+// hwndItem at byte 24 and hDC at byte 32. Short buffers decode to zero.
+func parseDrawItemStruct(raw []byte) (id int, hwnd, hdc uintptr) {
+	dword := func(off int) uint32 {
+		if off+4 > len(raw) {
+			return 0
+		}
+		return uint32(raw[off]) | uint32(raw[off+1])<<8 | uint32(raw[off+2])<<16 | uint32(raw[off+3])<<24
+	}
+	word := func(off int) uintptr {
+		return uintptr(dword(off)) | uintptr(dword(off+4))<<32
+	}
+	return int(dword(4)), word(24), word(32)
+}
+
 type windowBackend interface {
 	Show(items []pendingItem) bool
 	Refresh(items []pendingItem)
