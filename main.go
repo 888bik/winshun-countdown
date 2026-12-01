@@ -92,6 +92,7 @@ type islandBackend interface {
 	Refresh(items []trayTimerSnapshot, hasPending bool)
 	Hide()
 	Visible() bool
+	SetDarkMode(dark bool)
 }
 
 type islandViewModel struct {
@@ -285,6 +286,7 @@ type windowBackend interface {
 	SetAutoClose(seconds int)
 	SetAnimations(enabled bool)
 	SetPopupCenter(enabled bool)
+	SetDarkMode(dark bool)
 }
 
 type soundBackend interface {
@@ -727,6 +729,10 @@ func (p *Plugin) islandModeLocked() bool {
 	return p.boolSettingLocked("island_mode", false)
 }
 
+func (p *Plugin) themeDarkLocked() bool {
+	return p.boolSettingLocked("dark_mode", true)
+}
+
 func (p *Plugin) refreshIsland() {
 	if p.island == nil {
 		return
@@ -760,8 +766,10 @@ func (p *Plugin) applyIslandSettings() {
 	}
 	p.mu.Lock()
 	enabled := p.islandModeLocked()
+	dark := p.themeDarkLocked()
 	p.mu.Unlock()
 	p.island.SetEnabled(enabled)
+	p.island.SetDarkMode(dark)
 	if enabled {
 		p.window.Hide()
 	} else {
@@ -821,10 +829,12 @@ func (p *Plugin) applyWindowSettings() {
 	seconds := p.autoCloseSecondsLocked()
 	animations := p.animationsEnabledLocked()
 	center := p.popupCenterLocked()
+	dark := p.themeDarkLocked()
 	p.mu.Unlock()
 	p.window.SetAutoClose(seconds)
 	p.window.SetAnimations(animations)
 	p.window.SetPopupCenter(center)
+	p.window.SetDarkMode(dark)
 }
 
 func (p *Plugin) playReminderSoundLocked() {

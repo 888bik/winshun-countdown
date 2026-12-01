@@ -39,6 +39,16 @@
       "default": false
     },
     {
+      "key": "dark_mode",
+      "type": "bool",
+      "title": {
+        "zh": "深色模式",
+        "en": "Dark mode"
+      },
+      "hint": "开启为深色（与到期弹窗同款），关闭为浅色。灵动岛和到期弹窗一起切换。 / Dark (same as the expiry card) when on, light when off. Applies to the island and the expiry card together.",
+      "default": true
+    },
+    {
       "key": "floating_window",
       "type": "bool",
       "title": {

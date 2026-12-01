@@ -10,3 +10,4 @@ func (stubIslandBackend) SetEnabled(bool)                   {}
 func (stubIslandBackend) Refresh([]trayTimerSnapshot, bool) {}
 func (stubIslandBackend) Hide()                             {}
 func (stubIslandBackend) Visible() bool                     { return false }
+func (stubIslandBackend) SetDarkMode(bool)                  {}

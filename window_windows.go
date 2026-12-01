@@ -49,9 +49,8 @@ const (
 	wsExTool         = 0x00000080
 	wsExTopmost      = 0x00000008
 	wsExLayered      = 0x00080000
-	// Card palette (fixed, does not follow the system theme). Colors are
-	// COLORREF (0x00BBGGRR) for CreateSolidBrush/SetTextColor; comment shows
-	// the original #RRGGBB.
+	// Card palette dark values. Colors are COLORREF (0x00BBGGRR) for
+	// CreateSolidBrush/SetTextColor; comments show the original #RRGGBB.
 	cardBg           = 0x00271811 // #111827
 	cardTitle        = 0x00FFFFFF // #FFFFFF
 	cardSecondary    = 0x00AFA39C // #9CA3AF
@@ -80,6 +79,40 @@ const (
 	swpNoActivate    = 0x0010
 	swpNoSize        = 0x0001
 )
+
+// cardColors holds COLORREF values (0x00BBGGRR) for the expiry card theme.
+// cardPalette is the single source of colours for both window and buttons.
+type cardColors struct {
+	bg, title, secondary, divider, accent, accentHi uint32
+	btnHover, btnBorder, btnText                    uint32
+}
+
+func cardPalette(dark bool) cardColors {
+	if dark {
+		return cardColors{
+			bg:        cardBg,
+			title:     cardTitle,
+			secondary: cardSecondary,
+			divider:   cardDivider,
+			accent:    cardAccent,
+			accentHi:  cardAccentHi,
+			btnHover:  cardDivider,
+			btnBorder: cardBorder,
+			btnText:   cardBtnText,
+		}
+	}
+	return cardColors{
+		bg:        0x00FBFAF9, // #F9FAFB
+		title:     0x00182711, // #111827
+		secondary: 0x0080726B, // #6B7280
+		divider:   0x00EBE7E5, // #E5E7EB
+		accent:    0x000C58EA, // #EA580C
+		accentHi:  0x000C58EA, // #EA580C (pressed, same in light)
+		btnHover:  0x00EBE7E5, // #E5E7EB
+		btnBorder: 0x00DBD5D1, // #D1D5DB
+		btnText:   0x00415137, // #374151
+	}
+}
 
 type point struct {
 	x, y int32
@@ -215,6 +248,7 @@ type winCommand struct {
 	seconds    int
 	animations bool
 	center     bool
+	dark       bool
 }
 
 const (
@@ -224,6 +258,7 @@ const (
 	winAutoClose
 	winAnimations
 	winPopupCenter
+	winDarkMode
 )
 
 type winBackend struct {
@@ -238,6 +273,8 @@ type winBackend struct {
 	lastActivity    time.Time
 	animations      bool
 	popupCenter     bool
+	dark            bool
+	colors          cardColors
 	alpha           int
 	anim            animation
 	animTimer       bool
@@ -271,6 +308,8 @@ func newWindowBackend(callbacks windowCallbacks) windowBackend {
 	return &winBackend{
 		callbacks: callbacks,
 		dpi:       96,
+		dark:      true,
+		colors:    cardPalette(true),
 	}
 }
 
@@ -311,6 +350,18 @@ func (b *winBackend) drainCommands() {
 			if b.hwnd != 0 && b.visible.Load() {
 				b.layout()
 			}
+		case winDarkMode:
+			if b.dark == command.dark {
+				break
+			}
+			b.dark = command.dark
+			b.colors = cardPalette(command.dark)
+			// Theme switch is delete-then-create on the GUI thread; no paint
+			// can be selecting a brush here.
+			b.recreateBrushes()
+			if b.hwnd != 0 && b.visible.Load() {
+				procInvalidateRect.Call(b.hwnd, 0, 1)
+			}
 		}
 	}
 }
@@ -341,6 +392,10 @@ func (b *winBackend) SetAnimations(enabled bool) {
 
 func (b *winBackend) SetPopupCenter(enabled bool) {
 	b.post(winCommand{kind: winPopupCenter, center: enabled})
+}
+
+func (b *winBackend) SetDarkMode(dark bool) {
+	b.post(winCommand{kind: winDarkMode, dark: dark})
 }
 
 func (b *winBackend) Visible() bool {
@@ -480,12 +535,13 @@ func (b *winBackend) recreateFonts() {
 
 func (b *winBackend) recreateBrushes() {
 	b.deleteBrushes()
-	b.brushBg, _, _ = procCreateSolidBrush.Call(cardBg)
-	b.brushDivider, _, _ = procCreateSolidBrush.Call(cardDivider)
-	b.brushAccent, _, _ = procCreateSolidBrush.Call(cardAccent)
-	b.brushAccentHi, _, _ = procCreateSolidBrush.Call(cardAccentHi)
-	b.brushBorder, _, _ = procCreateSolidBrush.Call(cardBorder)
-	b.brushBtnHover, _, _ = procCreateSolidBrush.Call(cardDivider)
+	c := b.colors
+	b.brushBg, _, _ = procCreateSolidBrush.Call(uintptr(c.bg))
+	b.brushDivider, _, _ = procCreateSolidBrush.Call(uintptr(c.divider))
+	b.brushAccent, _, _ = procCreateSolidBrush.Call(uintptr(c.accent))
+	b.brushAccentHi, _, _ = procCreateSolidBrush.Call(uintptr(c.accentHi))
+	b.brushBorder, _, _ = procCreateSolidBrush.Call(uintptr(c.btnBorder))
+	b.brushBtnHover, _, _ = procCreateSolidBrush.Call(uintptr(c.btnHover))
 }
 
 func (b *winBackend) deleteBrushes() {
@@ -942,11 +998,11 @@ func (b *winBackend) paint() {
 
 	// Header: title on the left, count + close X on the right.
 	header := int(float64(cardHeaderHeight) * scale)
-	b.drawText(hdc, "倒计时", rect{left: int32(14 * scale), top: 0, right: client.right - int32(80*scale), bottom: int32(header)}, b.fontTitle, cardTitle, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
+	b.drawText(hdc, "倒计时", rect{left: int32(14 * scale), top: 0, right: client.right - int32(80*scale), bottom: int32(header)}, b.fontTitle, b.colors.title, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
 	count := fmt.Sprintf("%d 个待确认", len(b.items))
 	countRight := windowCloseZone(int(client.right), scale).left - int32(8*scale)
-	b.drawText(hdc, count, rect{left: countRight - int32(90*scale), top: 0, right: countRight, bottom: int32(header)}, b.fontSmall, cardSecondary, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
-	b.drawText(hdc, "×", windowCloseZone(int(client.right), scale), b.fontSmall, cardSecondary, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	b.drawText(hdc, count, rect{left: countRight - int32(90*scale), top: 0, right: countRight, bottom: int32(header)}, b.fontSmall, b.colors.secondary, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	b.drawText(hdc, "×", windowCloseZone(int(client.right), scale), b.fontSmall, b.colors.secondary, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
 
 	padding := int(14 * scale)
 	rowHeight := int(float64(cardRowHeight) * scale)
@@ -970,8 +1026,8 @@ func (b *winBackend) paint() {
 		}
 		row := rect{left: int32(padding), top: int32(y), right: client.right - int32(padding), bottom: int32(y + rowHeight)}
 		buttonLeft := row.right - int32(buttonWidth)
-		b.drawText(hdc, item.Title, rect{left: row.left, top: row.top + int32(4*scale), right: buttonLeft - int32(8*scale), bottom: row.top + int32(28*scale)}, b.fontTitle, cardTitle, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis|dtNoPrefix)
-		b.drawText(hdc, formatEndedSuffix(item.EndedAt), rect{left: row.left, top: row.top + int32(28*scale), right: buttonLeft - int32(8*scale), bottom: row.bottom}, b.fontSmall, cardSecondary, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
+		b.drawText(hdc, item.Title, rect{left: row.left, top: row.top + int32(4*scale), right: buttonLeft - int32(8*scale), bottom: row.top + int32(28*scale)}, b.fontTitle, b.colors.title, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis|dtNoPrefix)
+		b.drawText(hdc, formatEndedSuffix(item.EndedAt), rect{left: row.left, top: row.top + int32(28*scale), right: buttonLeft - int32(8*scale), bottom: row.bottom}, b.fontSmall, b.colors.secondary, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
 	}
 }
 
@@ -1025,9 +1081,9 @@ func (b *winBackend) drawButtonByID(id int, button, hdc uintptr) {
 	if n > 0 {
 		label = syscall.UTF16ToString(text[:n])
 	}
-	var color uint32 = cardBtnText
+	var color uint32 = b.colors.btnText
 	if primary {
-		color = cardTitle
+		color = b.colors.title
 	}
 	if b.fontButton != 0 {
 		b.drawText(hdc, label, r, b.fontButton, color, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)

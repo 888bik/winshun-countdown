@@ -110,3 +110,24 @@ func TestIslandProcsResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestIslandPalette(t *testing.T) {
+	dark := islandPalette(true)
+	wantDark := islandColors{
+		bg: 0x00271811, title: 0x00FFFFFF, secondary: 0x00AFA39C, div: 0x0037291F,
+		orange: 0x001673F9, panelBorder: 0x0063554B, cardBg: 0x0037291F,
+		cardBorder: 0x00515137, hoverBorder: 0x0063554B, pillBg: 0x0037291F, pillBorder: 0x00515137,
+	}
+	if dark != wantDark {
+		t.Fatalf("islandPalette(true) = %+v, want %+v", dark, wantDark)
+	}
+	light := islandPalette(false)
+	wantLight := islandColors{
+		bg: 0x00FBFAF9, title: 0x00182711, secondary: 0x0080726B, div: 0x00EBE7E5,
+		orange: 0x000C58EA, panelBorder: 0x00EBE7E5, cardBg: 0x00FFFFFF,
+		cardBorder: 0x00EBE7E5, hoverBorder: 0x00EBE7E5, pillBg: 0x00FFFFFF, pillBorder: 0x00EBE7E5,
+	}
+	if light != wantLight {
+		t.Fatalf("islandPalette(false) = %+v, want %+v", light, wantLight)
+	}
+}

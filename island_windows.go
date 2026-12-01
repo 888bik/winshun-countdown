@@ -14,6 +14,48 @@ import (
 	"unsafe"
 )
 
+// islandColors holds COLORREF values (0x00BBGGRR) for one theme. It is the
+// single source of island colours; ensureGDI is the only place that turns
+// these into GDI objects, and paint only reads them.
+type islandColors struct {
+	bg, title, secondary, div, orange uint32
+	panelBorder, cardBg, cardBorder   uint32
+	hoverBorder, pillBg, pillBorder   uint32
+}
+
+// islandPalette returns the fixed island palette for the given theme.
+// Values mirror the expiry-card palette exactly.
+func islandPalette(dark bool) islandColors {
+	if dark {
+		return islandColors{
+			bg:          0x00271811, // #111827
+			title:       0x00FFFFFF, // #FFFFFF
+			secondary:   0x00AFA39C, // #9CA3AF
+			div:         0x0037291F, // #1F2937
+			orange:      0x001673F9, // #F97316
+			panelBorder: 0x0063554B, // #4B5563
+			cardBg:      0x0037291F, // #1F2937
+			cardBorder:  0x00515137, // #374151
+			hoverBorder: 0x0063554B, // #4B5563
+			pillBg:      0x0037291F, // #1F2937
+			pillBorder:  0x00515137, // #374151
+		}
+	}
+	return islandColors{
+		bg:          0x00FBFAF9, // #F9FAFB
+		title:       0x00182711, // #111827
+		secondary:   0x0080726B, // #6B7280
+		div:         0x00EBE7E5, // #E5E7EB
+		orange:      0x000C58EA, // #EA580C
+		panelBorder: 0x00EBE7E5, // #E5E7EB
+		cardBg:      0x00FFFFFF, // #FFFFFF
+		cardBorder:  0x00EBE7E5, // #E5E7EB
+		hoverBorder: 0x00EBE7E5, // #E5E7EB
+		pillBg:      0x00FFFFFF, // #FFFFFF
+		pillBorder:  0x00EBE7E5, // #E5E7EB
+	}
+}
+
 const (
 	islandClassName     = "MeCountdownIslandWindow"
 	islandWMCommand     = wmAppCommand + 20
@@ -134,6 +176,7 @@ func unregisterIslandBackend(hwnd uintptr) {
 type islandCommand struct {
 	kind    int
 	enabled bool
+	dark    bool
 	items   []trayTimerSnapshot
 	pending bool
 }
@@ -142,6 +185,7 @@ const (
 	islandCmdEnable = iota + 1
 	islandCmdRefresh
 	islandCmdHide
+	islandCmdDarkMode
 )
 
 type islandWinBackend struct {
@@ -151,6 +195,8 @@ type islandWinBackend struct {
 	commands         []islandCommand
 	hwnd             uintptr
 	enabled          bool
+	dark             bool
+	colors           islandColors
 	visible          atomic.Bool
 	expanded         bool
 	hasPending       bool
@@ -261,7 +307,7 @@ type islandSize struct {
 }
 
 func newIslandBackend(callbacks islandCallbacks) islandBackend {
-	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, lastPulseAlpha: -1, alpha: 255}
+	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, lastPulseAlpha: -1, alpha: 255, dark: true, colors: islandPalette(true)}
 	go b.loop()
 	<-b.ready
 	return b
@@ -286,6 +332,10 @@ func (b *islandWinBackend) Refresh(items []trayTimerSnapshot, hasPending bool) {
 }
 
 func (b *islandWinBackend) Hide() { b.post(islandCommand{kind: islandCmdHide}) }
+
+func (b *islandWinBackend) SetDarkMode(dark bool) {
+	b.post(islandCommand{kind: islandCmdDarkMode, dark: dark})
+}
 
 func (b *islandWinBackend) Visible() bool { return b.visible.Load() }
 
@@ -314,6 +364,17 @@ func (b *islandWinBackend) drain() {
 			b.updateVisibility()
 		case islandCmdHide:
 			b.hideOnGUI()
+		case islandCmdDarkMode:
+			if b.dark == command.dark {
+				break
+			}
+			b.dark = command.dark
+			b.colors = islandPalette(command.dark)
+			// Theme switch is delete-then-create on the GUI thread; paint
+			// never deletes GDI objects, so nothing is selected here.
+			b.destroyGDI()
+			b.ensureGDI()
+			b.render()
 		}
 	}
 }
@@ -880,29 +941,30 @@ func (b *islandWinBackend) islandModel() islandViewModel {
 // until destroyGDI runs when the message loop exits; paint only selects
 // them in and out and never deletes them.
 func (b *islandWinBackend) ensureGDI() {
+	c := b.colors
 	if b.brushBg == 0 {
-		b.brushBg, _, _ = islandProcCreateSolidBrush.Call(uintptr(0x00141414))
+		b.brushBg, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.bg))
 	}
 	if b.brushDiv == 0 {
-		b.brushDiv, _, _ = islandProcCreateSolidBrush.Call(uintptr(0x002A2A2A))
+		b.brushDiv, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.div))
 	}
 	if b.brushCard == 0 {
-		b.brushCard, _, _ = islandProcCreateSolidBrush.Call(uintptr(0x00202020))
+		b.brushCard, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.cardBg))
 	}
 	if b.brushPill == 0 {
-		b.brushPill, _, _ = islandProcCreateSolidBrush.Call(uintptr(0x003A3A3A))
+		b.brushPill, _, _ = islandProcCreateSolidBrush.Call(uintptr(c.pillBg))
 	}
 	if b.penOutline == 0 {
-		b.penOutline, _, _ = islandProcCreatePen.Call(0, 1, uintptr(0x00353535))
+		b.penOutline, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.panelBorder))
 	}
 	if b.penCard == 0 {
-		b.penCard, _, _ = islandProcCreatePen.Call(0, 1, uintptr(0x00333333))
+		b.penCard, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.cardBorder))
 	}
 	if b.penCardHover == 0 {
-		b.penCardHover, _, _ = islandProcCreatePen.Call(0, 1, uintptr(0x004A4A4A))
+		b.penCardHover, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.hoverBorder))
 	}
 	if b.penPill == 0 {
-		b.penPill, _, _ = islandProcCreatePen.Call(0, 1, uintptr(0x005A5A5A))
+		b.penPill, _, _ = islandProcCreatePen.Call(0, 1, uintptr(c.pillBorder))
 	}
 }
 
@@ -1189,8 +1251,8 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 		oldFont, _, _ = islandProcSelectObject.Call(hdc, b.font)
 	}
 	islandProcSetBkMode.Call(hdc, 1)
-	white := uintptr(0x00FFFFFF)
-	orange := uintptr(0x00008CFF)
+	white := uintptr(b.colors.title)
+	orange := uintptr(b.colors.orange)
 	islandProcSetTextColor.Call(hdc, white)
 	if !b.expanded {
 		model := b.islandModel()
@@ -1216,7 +1278,7 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 			if model.HasPending {
 				islandProcSetTextColor.Call(hdc, orange)
 			} else {
-				islandProcSetTextColor.Call(hdc, uintptr(0x00AAAAAA))
+				islandProcSetTextColor.Call(hdc, uintptr(b.colors.secondary))
 			}
 			drawIslandText(hdc, extra, rect{left: center + gap, top: 0, right: client.right - pad, bottom: client.bottom}, dtRight|dtVCenter|dtSingleLine)
 		}

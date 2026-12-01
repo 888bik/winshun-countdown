@@ -62,3 +62,24 @@ func TestWindowButtonKindByID(t *testing.T) {
 		}
 	}
 }
+
+func TestCardPalette(t *testing.T) {
+	dark := cardPalette(true)
+	wantDark := cardColors{
+		bg: 0x00271811, title: 0x00FFFFFF, secondary: 0x00AFA39C,
+		divider: 0x0037291F, accent: 0x001673F9, accentHi: 0x000C58EA,
+		btnHover: 0x0037291F, btnBorder: 0x0063554B, btnText: 0x00DBD5D1,
+	}
+	if dark != wantDark {
+		t.Fatalf("cardPalette(true) = %+v, want %+v", dark, wantDark)
+	}
+	light := cardPalette(false)
+	wantLight := cardColors{
+		bg: 0x00FBFAF9, title: 0x00182711, secondary: 0x0080726B,
+		divider: 0x00EBE7E5, accent: 0x000C58EA, accentHi: 0x000C58EA,
+		btnHover: 0x00EBE7E5, btnBorder: 0x00DBD5D1, btnText: 0x00415137,
+	}
+	if light != wantLight {
+		t.Fatalf("cardPalette(false) = %+v, want %+v", light, wantLight)
+	}
+}

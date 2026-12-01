@@ -28,6 +28,8 @@ type fakeWindow struct {
 	showOK      bool
 	autoClose   int
 	popupCenter bool
+	darkMode    bool
+	darkSets    []bool
 }
 
 func (f *fakeWindow) SetAutoClose(seconds int) {
@@ -37,6 +39,13 @@ func (f *fakeWindow) SetAutoClose(seconds int) {
 }
 
 func (f *fakeWindow) SetAnimations(bool) {}
+
+func (f *fakeWindow) SetDarkMode(dark bool) {
+	f.mu.Lock()
+	f.darkMode = dark
+	f.darkSets = append(f.darkSets, dark)
+	f.mu.Unlock()
+}
 
 func (f *fakeWindow) SetPopupCenter(enabled bool) {
 	f.mu.Lock()
@@ -1659,6 +1668,8 @@ type fakeIslandBackend struct {
 	refreshes int
 	hides     int
 	sets      []bool
+	darkMode  bool
+	darkSets  []bool
 }
 
 func (f *fakeIslandBackend) SetEnabled(enabled bool) {
@@ -1669,6 +1680,12 @@ func (f *fakeIslandBackend) SetEnabled(enabled bool) {
 	if !enabled {
 		f.visible = false
 	}
+}
+func (f *fakeIslandBackend) SetDarkMode(dark bool) {
+	f.mu.Lock()
+	f.darkMode = dark
+	f.darkSets = append(f.darkSets, dark)
+	f.mu.Unlock()
 }
 func (f *fakeIslandBackend) Refresh(items []trayTimerSnapshot, hasPending bool) {
 	f.mu.Lock()
@@ -2924,5 +2941,32 @@ func TestParseDrawItemStruct(t *testing.T) {
 	id, hwnd, hdc = parseDrawItemStruct([]byte{1, 2, 3})
 	if id != 0 || hwnd != 0 || hdc != 0 {
 		t.Fatalf("short buffer: got (%d, %#x, %#x), want zeros", id, hwnd, hdc)
+	}
+}
+
+func TestSettingsChangedSwitchesThemeOnBothBackends(t *testing.T) {
+	p, _, _ := testPlugin(t, fixedNow())
+	window := p.window.(*fakeWindow)
+	island := p.island.(*fakeIslandBackend)
+
+	// Send light explicitly; fakes start zero-valued, so this checks the
+	// dispatch path rather than the real backends' dark default.
+	p.handleLine([]byte(`{"jsonrpc":"2.0","method":"settingsChanged","params":{"settings":{"dark_mode":false}}}`))
+	if window.darkMode || island.darkMode {
+		t.Fatalf("settingsChanged(false) should switch both to light: window=%v island=%v", window.darkMode, island.darkMode)
+	}
+	if len(window.darkSets) == 0 || window.darkSets[len(window.darkSets)-1] != false {
+		t.Fatalf("window did not receive light theme: %v", window.darkSets)
+	}
+	if len(island.darkSets) == 0 || island.darkSets[len(island.darkSets)-1] != false {
+		t.Fatalf("island did not receive light theme: %v", island.darkSets)
+	}
+
+	p.handleLine([]byte(`{"jsonrpc":"2.0","method":"settingsChanged","params":{"settings":{"dark_mode":true}}}`))
+	if !window.darkMode || !island.darkMode {
+		t.Fatalf("settingsChanged(true) should switch both back to dark: window=%v island=%v", window.darkMode, island.darkMode)
+	}
+	if window.darkSets[len(window.darkSets)-1] != true || island.darkSets[len(island.darkSets)-1] != true {
+		t.Fatalf("backends did not receive dark theme: window=%v island=%v", window.darkSets, island.darkSets)
 	}
 }

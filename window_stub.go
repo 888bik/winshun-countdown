@@ -17,5 +17,6 @@ func (stubWindow) Visible() bool           { return false }
 func (stubWindow) SetAutoClose(int)        {}
 func (stubWindow) SetAnimations(bool)      {}
 func (stubWindow) SetPopupCenter(bool)     {}
+func (stubWindow) SetDarkMode(bool)        {}
 
 func initDpiAwareness() {}
