@@ -125,7 +125,7 @@ func TestIslandPalette(t *testing.T) {
 	wantLight := islandColors{
 		bg: 0x00FBFAF9, title: 0x00182711, secondary: 0x0080726B, div: 0x00EBE7E5,
 		orange: 0x000C58EA, panelBorder: 0x00EBE7E5, cardBg: 0x00FFFFFF,
-		cardBorder: 0x00EBE7E5, hoverBorder: 0x00EBE7E5, pillBg: 0x00FFFFFF, pillBorder: 0x00EBE7E5,
+		cardBorder: 0x00EBE7E5, hoverBorder: 0x00DBD5D1, pillBg: 0x00FFFFFF, pillBorder: 0x00EBE7E5,
 	}
 	if light != wantLight {
 		t.Fatalf("islandPalette(false) = %+v, want %+v", light, wantLight)

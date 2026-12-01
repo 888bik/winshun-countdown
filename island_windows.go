@@ -50,7 +50,7 @@ func islandPalette(dark bool) islandColors {
 		panelBorder: 0x00EBE7E5, // #E5E7EB
 		cardBg:      0x00FFFFFF, // #FFFFFF
 		cardBorder:  0x00EBE7E5, // #E5E7EB
-		hoverBorder: 0x00EBE7E5, // #E5E7EB
+		hoverBorder: 0x00DBD5D1, // #D1D5DB
 		pillBg:      0x00FFFFFF, // #FFFFFF
 		pillBorder:  0x00EBE7E5, // #E5E7EB
 	}

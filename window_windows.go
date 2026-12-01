@@ -84,33 +84,35 @@ const (
 // cardPalette is the single source of colours for both window and buttons.
 type cardColors struct {
 	bg, title, secondary, divider, accent, accentHi uint32
-	btnHover, btnBorder, btnText                    uint32
+	btnHover, btnBorder, btnText, btnPrimaryText    uint32
 }
 
 func cardPalette(dark bool) cardColors {
 	if dark {
 		return cardColors{
-			bg:        cardBg,
-			title:     cardTitle,
-			secondary: cardSecondary,
-			divider:   cardDivider,
-			accent:    cardAccent,
-			accentHi:  cardAccentHi,
-			btnHover:  cardDivider,
-			btnBorder: cardBorder,
-			btnText:   cardBtnText,
+			bg:             cardBg,
+			title:          cardTitle,
+			secondary:      cardSecondary,
+			divider:        cardDivider,
+			accent:         cardAccent,
+			accentHi:       cardAccentHi,
+			btnHover:       cardDivider,
+			btnBorder:      cardBorder,
+			btnText:        cardBtnText,
+			btnPrimaryText: 0x00FFFFFF, // #FFFFFF
 		}
 	}
 	return cardColors{
-		bg:        0x00FBFAF9, // #F9FAFB
-		title:     0x00182711, // #111827
-		secondary: 0x0080726B, // #6B7280
-		divider:   0x00EBE7E5, // #E5E7EB
-		accent:    0x000C58EA, // #EA580C
-		accentHi:  0x000C58EA, // #EA580C (pressed, same in light)
-		btnHover:  0x00EBE7E5, // #E5E7EB
-		btnBorder: 0x00DBD5D1, // #D1D5DB
-		btnText:   0x00415137, // #374151
+		bg:             0x00FBFAF9, // #F9FAFB
+		title:          0x00182711, // #111827
+		secondary:      0x0080726B, // #6B7280
+		divider:        0x00EBE7E5, // #E5E7EB
+		accent:         0x000C58EA, // #EA580C
+		accentHi:       0x000C58EA, // #EA580C (pressed, same in light)
+		btnHover:       0x00EBE7E5, // #E5E7EB
+		btnBorder:      0x00DBD5D1, // #D1D5DB
+		btnText:        0x00415137, // #374151
+		btnPrimaryText: 0x00FFFFFF, // #FFFFFF
 	}
 }
 
@@ -1083,7 +1085,7 @@ func (b *winBackend) drawButtonByID(id int, button, hdc uintptr) {
 	}
 	var color uint32 = b.colors.btnText
 	if primary {
-		color = b.colors.title
+		color = b.colors.btnPrimaryText
 	}
 	if b.fontButton != 0 {
 		b.drawText(hdc, label, r, b.fontButton, color, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
