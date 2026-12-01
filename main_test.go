@@ -455,6 +455,31 @@ func TestPendingDoesNotConsumeRunningSlot(t *testing.T) {
 	}
 }
 
+func TestFormatEndedSuffix(t *testing.T) {
+	if got := formatEndedSuffix(time.Time{}); got != "已结束" {
+		t.Fatalf("zero ended suffix = %q, want 已结束", got)
+	}
+	ended := time.Date(2026, 12, 1, 18, 32, 0, 0, time.UTC)
+	if got := formatEndedSuffix(ended); got != "已结束 · 18:32" {
+		t.Fatalf("ended suffix = %q, want 已结束 · 18:32", got)
+	}
+}
+
+func TestPendingItemsIncludeEndedAt(t *testing.T) {
+	now := fixedNow()
+	p, _, _ := testPlugin(t, now)
+	p.startTimer("泡面", 60)
+	p.processDue(now.Add(60 * time.Second))
+	items := p.pendingItemsLocked()
+	if len(items) != 1 {
+		t.Fatalf("pending items = %d, want 1", len(items))
+	}
+	want := now.Add(60 * time.Second)
+	if !items[0].EndedAt.Equal(want) {
+		t.Fatalf("pending EndedAt = %v, want %v", items[0].EndedAt, want)
+	}
+}
+
 func TestAcknowledgeRefreshesList(t *testing.T) {
 	now := fixedNow()
 	p, out, _ := testPlugin(t, now)

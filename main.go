@@ -249,8 +249,16 @@ type windowCallbacks struct {
 }
 
 type pendingItem struct {
-	ID    string
-	Title string
+	ID      string
+	Title   string
+	EndedAt time.Time
+}
+
+func formatEndedSuffix(t time.Time) string {
+	if t.IsZero() {
+		return "已结束"
+	}
+	return "已结束 · " + t.Format("15:04")
 }
 
 type windowBackend interface {
@@ -870,7 +878,7 @@ func (p *Plugin) pendingItemsLocked() []pendingItem {
 	})
 	out := make([]pendingItem, 0, len(items))
 	for _, item := range items {
-		out = append(out, pendingItem{ID: item.ID, Title: item.Title})
+		out = append(out, pendingItem{ID: item.ID, Title: item.Title, EndedAt: item.EndedAt})
 	}
 	return out
 }

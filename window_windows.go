@@ -32,6 +32,13 @@ const (
 	wmAppCommand     = 0x8000 + 1
 	wmPowerBroadcast = 0x0218
 	wmTimeChange     = 0x001E
+	wmNCHitTest      = 0x0084
+	wmDrawItem       = 0x002B
+	bsOwnerDraw      = 0x0000000B
+	htClient         = 1
+	htCaption        = 2
+	csDropShadow     = 0x00020000
+	wsPopup          = 0x80000000
 	bsPushButton     = 0x00000000
 	wsChild          = 0x40000000
 	wsVisible        = 0x10000000
@@ -41,6 +48,21 @@ const (
 	wsVScroll        = 0x00200000
 	wsExTool         = 0x00000080
 	wsExTopmost      = 0x00000008
+	wsExLayered      = 0x00080000
+	// Card palette (fixed, does not follow the system theme). Colors are
+	// COLORREF (0x00BBGGRR) for CreateSolidBrush/SetTextColor; comment shows
+	// the original #RRGGBB.
+	cardBg           = 0x00271811 // #111827
+	cardTitle        = 0x00FFFFFF // #FFFFFF
+	cardSecondary    = 0x00AFA39C // #9CA3AF
+	cardDivider      = 0x0037291F // #1F2937
+	cardAccent       = 0x001673F9 // #F97316
+	cardAccentHi     = 0x000C58EA // #EA580C
+	cardBorder       = 0x0063554B // #4B5563
+	cardBtnText      = 0x00DBD5D1 // #D1D5DB
+	cardRowHeight    = 52
+	cardHeaderHeight = 40
+	cardMaxRows      = 6
 	swHide           = 0
 	swShow           = 5
 	swShowNoActivate = 4
@@ -122,6 +144,7 @@ var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	ntdll    = syscall.NewLazyDLL("ntdll.dll")
 
 	procRegisterClassExW             = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW              = user32.NewProc("CreateWindowExW")
@@ -173,6 +196,17 @@ var (
 	procLoadIconW                    = user32.NewProc("LoadIconW")
 	procGetModuleHandleW             = kernel32.NewProc("GetModuleHandleW")
 	procGetSystemMetrics             = user32.NewProc("GetSystemMetrics")
+	procCreateRoundRectRgn           = gdi32.NewProc("CreateRoundRectRgn")
+	procSetWindowRgn                 = user32.NewProc("SetWindowRgn")
+	procRtlMoveMemory                = ntdll.NewProc("RtlMoveMemory")
+	procScreenToClient               = user32.NewProc("ScreenToClient")
+	procFillRgn                      = gdi32.NewProc("FillRgn")
+	procFrameRgn                     = gdi32.NewProc("FrameRgn")
+	procGetWindowTextW               = user32.NewProc("GetWindowTextW")
+	procGetDlgCtrlID                 = user32.NewProc("GetDlgCtrlID")
+	procEnumChildWindows             = user32.NewProc("EnumChildWindows")
+	procGetDC                        = user32.NewProc("GetDC")
+	procReleaseDC                    = user32.NewProc("ReleaseDC")
 	activeWindowBackend              *winBackend
 	windowClassRegistered            bool
 	windowClassRegistrationAttempted bool
@@ -229,6 +263,12 @@ type winBackend struct {
 	snoozeButtons   []uintptr
 	allButton       uintptr
 	allSnoozeButton uintptr
+	brushBg         uintptr
+	brushDivider    uintptr
+	brushAccent     uintptr
+	brushAccentHi   uintptr
+	brushBorder     uintptr
+	brushBtnHover   uintptr
 }
 
 func newWindowBackend(callbacks windowCallbacks) windowBackend {
@@ -370,11 +410,12 @@ func (b *winBackend) ensureWindow() bool {
 		icon, _, _ := procLoadIconW.Call(0, 32512)
 		wc := wndClassEx{
 			cbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
+			style:         csDropShadow,
 			lpfnWndProc:   syscall.NewCallback(windowProc),
 			hInstance:     instance,
 			hIcon:         icon,
 			hCursor:       cursor,
-			hbrBackground: 6, // COLOR_WINDOW + 1
+			hbrBackground: 0, // the card paints its own background
 			lpszClassName: className(),
 			hIconSm:       icon,
 		}
@@ -389,8 +430,8 @@ func (b *winBackend) ensureWindow() bool {
 	windowClassMu.Unlock()
 
 	activeWindowBackend = b
-	style := uintptr(wsCaption | wsSysMenu | wsVScroll)
-	exStyle := uintptr(wsExTool | wsExTopmost | 0x00080000) // WS_EX_LAYERED
+	style := uintptr(wsPopup | wsVScroll)
+	exStyle := uintptr(wsExTool | wsExTopmost | wsExLayered)
 	instance, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, err := procCreateWindowExW.Call(
 		exStyle, uintptr(unsafe.Pointer(className())),
@@ -406,6 +447,7 @@ func (b *winBackend) ensureWindow() bool {
 	b.cmdMu.Unlock()
 	b.dpi = getDpi(hwnd)
 	b.recreateFonts()
+	b.recreateBrushes()
 	b.alpha = 255
 	procSetLayeredWindowAttributes.Call(hwnd, 0, 255, 2) // LWA_ALPHA
 	return true
@@ -440,6 +482,26 @@ func (b *winBackend) recreateFonts() {
 	b.fontButton = createFont(-int(13*scale), 500)
 }
 
+func (b *winBackend) recreateBrushes() {
+	b.deleteBrushes()
+	b.brushBg, _, _ = procCreateSolidBrush.Call(cardBg)
+	b.brushDivider, _, _ = procCreateSolidBrush.Call(cardDivider)
+	b.brushAccent, _, _ = procCreateSolidBrush.Call(cardAccent)
+	b.brushAccentHi, _, _ = procCreateSolidBrush.Call(cardAccentHi)
+	b.brushBorder, _, _ = procCreateSolidBrush.Call(cardBorder)
+	b.brushBtnHover, _, _ = procCreateSolidBrush.Call(cardDivider)
+}
+
+func (b *winBackend) deleteBrushes() {
+	for _, brush := range []uintptr{b.brushBg, b.brushDivider, b.brushAccent, b.brushAccentHi, b.brushBorder, b.brushBtnHover} {
+		if brush != 0 {
+			procDeleteObject.Call(brush)
+		}
+	}
+	b.brushBg, b.brushDivider, b.brushAccent = 0, 0, 0
+	b.brushAccentHi, b.brushBorder, b.brushBtnHover = 0, 0, 0
+}
+
 func (b *winBackend) deleteFonts() {
 	for _, font := range []uintptr{b.fontTitle, b.fontSmall, b.fontButton} {
 		if font != 0 {
@@ -453,6 +515,7 @@ func (b *winBackend) deleteFonts() {
 // after the message loop ends, when no paint can still select these objects.
 func (b *winBackend) destroyGDI() {
 	b.deleteFonts()
+	b.deleteBrushes()
 	b.destroyButtons()
 }
 
@@ -633,6 +696,7 @@ func (b *winBackend) layout() {
 	if dpi := getDpi(b.hwnd); dpi > 0 && dpi != b.dpi {
 		b.dpi = dpi
 		b.recreateFonts()
+		b.recreateBrushes()
 	}
 	scale := float64(b.dpi) / 96.0
 	clientWidth := int(340 * scale)
@@ -640,25 +704,12 @@ func (b *winBackend) layout() {
 	if rows > 6 {
 		rows = 6
 	}
-	rowHeight := int(52 * scale)
-	// Desired CLIENT height: 12 top + rows + 10 gap + 38 all-button + 10 bottom.
-	// Let AdjustWindowRectEx add the non-client title bar/frame; using the
-	// client rect directly was why the last row and the all-button overlapped.
-	clientHeight := int(12*scale) + rows*rowHeight + int(10*scale) + int(38*scale) + int(10*scale)
-	var frame rect
-	frame.right = int32(clientWidth)
-	frame.bottom = int32(clientHeight)
-	style, _, _ := procGetWindowLongPtrW.Call(b.hwnd, ^uintptr(15))   // -16
-	exStyle, _, _ := procGetWindowLongPtrW.Call(b.hwnd, ^uintptr(19)) // -20
-	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, exStyle)
-	width := int(frame.right - frame.left)
-	height := int(frame.bottom - frame.top)
-	if width <= 0 {
-		width = clientWidth
-	}
-	if height <= 0 {
-		height = clientHeight
-	}
+	rowHeight := int(float64(cardRowHeight) * scale)
+	// Borderless card: client == window. 40 header + rows + 10 gap + 38
+	// all-button + 10 bottom.
+	clientHeight := windowClientHeight(rows, scale)
+	width := clientWidth
+	height := clientHeight
 	maxHeight := int(480 * scale)
 	if height > maxHeight {
 		height = maxHeight
@@ -671,6 +722,7 @@ func (b *winBackend) layout() {
 	}
 	procSetWindowPos.Call(b.hwnd, ^uintptr(0), uintptr(x), uintptr(y),
 		uintptr(width), uintptr(height), swpNoActivate)
+	b.setWindowRegion(width, height)
 	b.updateScroll()
 	var client rect
 	procGetClientRect.Call(b.hwnd, uintptr(unsafe.Pointer(&client)))
@@ -685,7 +737,7 @@ func (b *winBackend) layout() {
 	buttonWidth := int(84 * scale)
 	buttonHeight := int(30 * scale)
 	allHeight := int(38 * scale)
-	rowTop := int(10 * scale)
+	rowTop := windowRowTop(0, scale)
 	for visibleIndex, index := range pageIndices(len(b.items), b.scroll, 6) {
 		top := rowTop + visibleIndex*rowHeight + (rowHeight-buttonHeight)/2
 		ackX := int(client.right) - padding - buttonWidth
@@ -728,12 +780,53 @@ func (b *winBackend) destroyButtons() {
 	}
 }
 
+func windowClientHeight(rows int, scale float64) int {
+	if rows > cardMaxRows {
+		rows = cardMaxRows
+	}
+	return int((float64(cardHeaderHeight) + float64(rows*cardRowHeight) + 10 + 38 + 10) * scale)
+}
+
+func windowRowTop(index int, scale float64) int {
+	return int(float64(cardHeaderHeight+index*cardRowHeight) * scale)
+}
+
+func windowCloseZone(clientWidth int, scale float64) rect {
+	size := int(28 * scale)
+	inset := int(10 * scale)
+	header := int(float64(cardHeaderHeight) * scale)
+	return rect{
+		left:   int32(clientWidth - size - inset),
+		top:    int32((header - size) / 2),
+		right:  int32(clientWidth - inset),
+		bottom: int32((header-size)/2 + size),
+	}
+}
+
+func isPrimaryButton(id int) bool {
+	return id == 2000 || (id >= 1000 && id < 2000)
+}
+
+func (b *winBackend) setWindowRegion(width, height int) {
+	if b.hwnd == 0 || width <= 0 || height <= 0 {
+		return
+	}
+	scale := float64(b.dpi) / 96.0
+	radius := int(16 * scale)
+	region, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(width+1), uintptr(height+1), uintptr(radius*2), uintptr(radius*2))
+	if region == 0 {
+		return
+	}
+	// SetWindowRgn takes ownership of the region (including on failure).
+	procSetWindowRgn.Call(b.hwnd, region, 1)
+}
+
 func (b *winBackend) createButton(text string, id, x, y, width, height int) uintptr {
 	instance, _, _ := procGetModuleHandleW.Call(0)
 	button, _, _ := procCreateWindowExW.Call(
 		0, uintptr(unsafe.Pointer(mustUTF16("BUTTON"))),
 		uintptr(unsafe.Pointer(mustUTF16(text))),
-		uintptr(wsChild|wsVisible|bsPushButton),
+		uintptr(wsChild|wsVisible|bsOwnerDraw),
 		uintptr(x), uintptr(y), uintptr(width), uintptr(height),
 		b.hwnd, uintptr(id), instance, 0,
 	)
@@ -845,30 +938,123 @@ func (b *winBackend) paint() {
 	defer procEndPaint.Call(b.hwnd, uintptr(unsafe.Pointer(&ps)))
 	var client rect
 	procGetClientRect.Call(b.hwnd, uintptr(unsafe.Pointer(&client)))
-	bgColor, _, _ := procGetSysColor.Call(5)    // COLOR_WINDOW
-	textColor, _, _ := procGetSysColor.Call(8)  // COLOR_WINDOWTEXT
-	grayColor, _, _ := procGetSysColor.Call(17) // COLOR_GRAYTEXT
-	background, _, _ := procCreateSolidBrush.Call(bgColor)
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&client)), background)
-	procDeleteObject.Call(background)
+	if b.brushBg != 0 {
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&client)), b.brushBg)
+	}
 	procSetBkMode.Call(hdc, 1)
 	scale := float64(b.dpi) / 96.0
+
+	// Header: title on the left, count + close X on the right.
+	header := int(float64(cardHeaderHeight) * scale)
+	b.drawText(hdc, "倒计时", rect{left: int32(14 * scale), top: 0, right: client.right - int32(80*scale), bottom: int32(header)}, b.fontTitle, cardTitle, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
+	count := fmt.Sprintf("%d 个待确认", len(b.items))
+	countRight := windowCloseZone(int(client.right), scale).left - int32(8*scale)
+	b.drawText(hdc, count, rect{left: countRight - int32(90*scale), top: 0, right: countRight, bottom: int32(header)}, b.fontSmall, cardSecondary, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	b.drawText(hdc, "×", windowCloseZone(int(client.right), scale), b.fontSmall, cardSecondary, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+
 	padding := int(14 * scale)
-	rowHeight := int(52 * scale)
+	rowHeight := int(float64(cardRowHeight) * scale)
 	buttonWidth := int(84 * scale)
-	y := int(10 * scale)
 	for visibleIndex := 0; visibleIndex < 6; visibleIndex++ {
 		index := b.scroll + visibleIndex
 		if index >= len(b.items) {
 			break
 		}
 		item := b.items[index]
-		row := rect{left: int32(padding), top: int32(y), right: int32(client.right - int32(padding)), bottom: int32(y + rowHeight - int(4*scale))}
+		y := windowRowTop(visibleIndex, scale)
+		// Divider line above each row except the first.
+		if visibleIndex > 0 && b.brushDivider != 0 {
+			line := rect{left: int32(padding), top: int32(y), right: client.right - int32(padding), bottom: int32(y) + int32(scale)}
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&line)), b.brushDivider)
+		}
+		// Orange accent bar on the row's left edge, full row height.
+		if b.brushAccent != 0 {
+			bar := rect{left: 0, top: int32(y), right: int32(4 * scale), bottom: int32(y + rowHeight)}
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&bar)), b.brushAccent)
+		}
+		row := rect{left: int32(padding), top: int32(y), right: client.right - int32(padding), bottom: int32(y + rowHeight)}
 		buttonLeft := row.right - int32(buttonWidth)
-		b.drawText(hdc, item.Title, rect{left: row.left, top: row.top + int32(6*scale), right: buttonLeft - int32(8*scale), bottom: row.top + int32(32*scale)}, b.fontTitle, uint32(textColor), dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis|dtNoPrefix)
-		b.drawText(hdc, "已结束", rect{left: row.left, top: row.top + int32(28*scale), right: buttonLeft - int32(8*scale), bottom: row.bottom}, b.fontSmall, uint32(grayColor), dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
-		y += rowHeight
+		b.drawText(hdc, item.Title, rect{left: row.left, top: row.top + int32(4*scale), right: buttonLeft - int32(8*scale), bottom: row.top + int32(28*scale)}, b.fontTitle, cardTitle, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis|dtNoPrefix)
+		b.drawText(hdc, formatEndedSuffix(item.EndedAt), rect{left: row.left, top: row.top + int32(28*scale), right: buttonLeft - int32(8*scale), bottom: row.bottom}, b.fontSmall, cardSecondary, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
 	}
+}
+
+func (b *winBackend) drawButtonByID(id int) {
+	// Find the live button HWND by control id: the button set is rebuilt in
+	// layout() whenever the page scrolls, so cached slices can be stale.
+	var button uintptr
+	cb := syscall.NewCallback(func(h, _ uintptr) uintptr {
+		cid, _, _ := procGetDlgCtrlID.Call(h)
+		if int(cid) == id {
+			button = h
+			return 0
+		}
+		return 1
+	})
+	procEnumChildWindows.Call(b.hwnd, cb, 0)
+	if button == 0 {
+		return
+	}
+	hdc, _, _ := procGetDC.Call(button)
+	if hdc == 0 {
+		return
+	}
+	defer procReleaseDC.Call(button, hdc)
+	var r rect
+	procGetClientRect.Call(button, uintptr(unsafe.Pointer(&r)))
+	if r.right <= r.left || r.bottom <= r.top {
+		return
+	}
+	procSetBkMode.Call(hdc, 1) // TRANSPARENT
+	if b.brushBg != 0 {
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), b.brushBg)
+	}
+	h := int(r.bottom - r.top)
+	radius := h / 2
+	primary := isPrimaryButton(id)
+	state, _, _ := procSendMessageW.Call(button, 0x00F0, 0, 0) // BM_GETSTATE
+	pressed := state&0x0004 != 0                               // BST_PUSHED
+	var fill uintptr
+	if primary {
+		if pressed {
+			fill = b.brushAccentHi
+		} else {
+			fill = b.brushAccent
+		}
+	} else if pressed {
+		fill = b.brushBtnHover
+	}
+	region, _, _ := procCreateRoundRectRgn.Call(uintptr(r.left), uintptr(r.top), uintptr(r.right+1), uintptr(r.bottom+1), uintptr(radius*2), uintptr(radius*2))
+	if region == 0 {
+		return
+	}
+	old, _, _ := procSelectObject.Call(hdc, region)
+	if fill != 0 {
+		procFillRgn.Call(hdc, region, fill)
+	} else {
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), b.brushBg)
+	}
+	if !primary && b.brushBorder != 0 {
+		// 1px rounded border around the pill.
+		procFrameRgn.Call(hdc, region, b.brushBorder, 1, 1)
+	}
+	var text [256]uint16
+	n, _, _ := procGetWindowTextW.Call(button, uintptr(unsafe.Pointer(&text[0])), uintptr(len(text)))
+	label := ""
+	if n > 0 {
+		label = syscall.UTF16ToString(text[:n])
+	}
+	var color uint32 = cardBtnText
+	if primary {
+		color = cardTitle
+	}
+	if b.fontButton != 0 {
+		b.drawText(hdc, label, r, b.fontButton, color, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+	}
+	procSelectObject.Call(hdc, old)
+	// 'old' is the previously selected object (NULL for a fresh region);
+	// restore it, then delete the region we created.
+	procDeleteObject.Call(region)
 }
 
 func (b *winBackend) drawText(hdc uintptr, text string, area rect, font uintptr, color uint32, flags uint32) {
@@ -889,6 +1075,8 @@ func windowProc(hwnd, message, wParam, lParam uintptr) uintptr {
 		return result
 	}
 	switch message {
+	case wmNCHitTest:
+		// hit test runs on mouse move; no activity bookkeeping needed
 	case wmMouseMove, wmLButtonDown, wmLButtonUp, wmKeyDown, wmMouseWheel, wmVScroll, wmCommand:
 		if b.visible.Load() {
 			b.lastActivity = time.Now()
@@ -923,6 +1111,45 @@ func windowProc(hwnd, message, wParam, lParam uintptr) uintptr {
 		return 1
 	case wmPaint:
 		b.paint()
+		return 0
+	case wmDrawItem:
+		// WM_DRAWITEM: ctlID is the second DWORD of DRAWITEMSTRUCT. Find the
+		// live button HWND by id so rebuilt buttons after scroll draw right.
+		var raw [8]byte
+		procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&raw[0])), lParam, 8)
+		id := int(uint32(raw[4]) | uint32(raw[5])<<8 | uint32(raw[6])<<16 | uint32(raw[7])<<24)
+		b.drawButtonByID(id)
+		return 1
+	case wmNCHitTest:
+		var pt point
+		x := int(int16(lParam))
+		y := int(int16(lParam >> 16))
+		// Convert screen to client for the header/close hit test.
+		screenPt := point{x: int32(x), y: int32(y)}
+		procScreenToClient.Call(hwnd, uintptr(unsafe.Pointer(&screenPt)))
+		var client rect
+		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
+		scale := float64(b.dpi) / 96.0
+		header := int(float64(cardHeaderHeight) * scale)
+		zone := windowCloseZone(int(client.right), scale)
+		pt = screenPt
+		if pt.x >= zone.left && pt.x < zone.right && pt.y >= zone.top && pt.y < zone.bottom {
+			return htClient
+		}
+		if pt.y >= 0 && pt.y < int32(header) {
+			return htCaption // drag by the header
+		}
+		return htClient
+	case wmLButtonUp:
+		x, y := int(int16(lParam)), int(int16(lParam>>16))
+		var client rect
+		procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
+		zone := windowCloseZone(int(client.right), float64(b.dpi)/96.0)
+		if x >= int(zone.left) && x < int(zone.right) && y >= int(zone.top) && y < int(zone.bottom) {
+			b.hideOnGUI()
+			return 0
+		}
+		procDefWindowProcW.Call(hwnd, message, wParam, lParam)
 		return 0
 	case wmCommand:
 		if int((wParam>>16)&0xffff) == bnClicked {
@@ -975,7 +1202,8 @@ func windowProc(hwnd, message, wParam, lParam uintptr) uintptr {
 			b.dpi = newDPI
 		}
 		b.recreateFonts()
-		b.layout()
+		b.recreateBrushes()
+		b.layout() // also refreshes the rounded region at the new DPI
 		procInvalidateRect.Call(hwnd, 0, 0)
 		return 0
 	}
