@@ -163,26 +163,31 @@ func TestIslandCollapsedWidthFor(t *testing.T) {
 		name                  string
 		titleW, textW, extraW int
 		want                  int
+		single                bool
 	}{
-		// Running timer: short middle text, the min-width clamp covers
-		// the centred span in practice; the helper itself returns the
-		// centred requirement (159).
-		{"running", 32, 55, 0, 159},
-		// Paused timer: long middle text ("04:46 已暂停"). Side by
-		// side would be 164, but the centred span needs 204, or the
-		// text starts inside the title.
-		{"paused", 32, 100, 0, 204},
-		// With a +N count the right side also binds.
-		{"with extra", 32, 55, 15, 159},
-		{"no title", 0, 55, 0, 95},
+		// Single timer: time is right-aligned; only the two sides matter.
+		{"single", 40, 60, 0, 132, true},
+		{"single long title", 300, 60, 0, 392, true},
+		{"single no title", 0, 55, 0, 79, true},
+		// Multiple timers keep the old centred span with clearance.
+		{"running multi", 32, 55, 12, 159, false},
+		{"paused multi", 32, 100, 12, 204, false},
+		{"with extra", 32, 55, 15, 159, false},
 	}
 	for _, tc := range cases {
 		got := islandCollapsedWidthFor(tc.titleW, tc.textW, tc.extraW, pad, gap)
 		if got != tc.want {
 			t.Fatalf("%s: width = %d, want %d", tc.name, got, tc.want)
 		}
-		// The centred middle span must clear the title (with a gap)
-		// on the left and the +N count (with a gap) on the right.
+		if tc.single {
+			// Title ends at pad+titleW; the right-aligned time starts at
+			// got-pad-textW. At least one gap must separate them.
+			start := got - pad - tc.textW
+			if tc.titleW > 0 && start < pad+tc.titleW+gap {
+				t.Fatalf("%s: time starts at %d, inside title (want >= %d)", tc.name, start, pad+tc.titleW+gap)
+			}
+			continue
+		}
 		left := (got - tc.textW) / 2
 		right := (got + tc.textW) / 2
 		if left < pad+tc.titleW+gap {
@@ -191,5 +196,89 @@ func TestIslandCollapsedWidthFor(t *testing.T) {
 		if right > got-pad-tc.extraW-gap {
 			t.Fatalf("%s: centred text ends at %d, inside +N (want <= %d)", tc.name, right, got-pad-tc.extraW-gap)
 		}
+	}
+}
+
+func TestIslandDragXAndOffset(t *testing.T) {
+	// x = cursor - grab offset, clamped so the whole pill stays inside
+	// the work area with a margin.
+	cases := []struct {
+		name                                     string
+		cursor, grab, left, right, width, margin int
+		want                                     int
+	}{
+		{"free", 500, 20, 0, 1536, 200, 8, 480},
+		{"clamp left", 5, 20, 0, 1536, 200, 8, 8},
+		{"clamp right", 1530, 20, 0, 1536, 200, 8, 1328},
+		{"exact edge", 28, 20, 0, 1536, 200, 8, 8},
+	}
+	for _, tc := range cases {
+		got := islandDragX(tc.cursor, tc.grab, tc.left, tc.right, tc.width, tc.margin)
+		if got != tc.want {
+			t.Fatalf("%s: x=%d want %d", tc.name, got, tc.want)
+		}
+	}
+	// Offset is simply x minus the centred x (width/2 alignment is
+	// handled by the centre point passed in).
+	if got := islandOffsetFromX(500, 668, 200); got != -68 {
+		t.Fatalf("offset from x = %d, want -68", got)
+	}
+}
+
+func TestIslandMagnetHysteresis(t *testing.T) {
+	center, width := 768, 200
+	// Outside 24px: not snapped. Within 24px: snapped to centre.
+	if _, snapped := islandMagnetOffset(center+30-width/2, center, width, false); snapped {
+		t.Fatal("30px away must not enter magnet")
+	}
+	offset, snapped := islandMagnetOffset(center+20-width/2, center, width, false)
+	if !snapped || offset != 0 {
+		t.Fatalf("20px away must snap to centre: offset=%d snapped=%v", offset, snapped)
+	}
+	// Hysteresis: once snapped, 30px still holds; 40px releases.
+	if _, still := islandMagnetOffset(center+30-width/2, center, width, true); !still {
+		t.Fatal("30px must keep magnet once snapped")
+	}
+	off, released := islandMagnetOffset(center+40-width/2, center, width, true)
+	if released || off != 40 {
+		t.Fatalf("40px must release magnet: offset=%d snapped=%v", off, released)
+	}
+}
+
+func islandTestRect(l, t, r, b int) islandLogicRect {
+	return islandLogicRect{Left: l, Top: t, Right: r, Bottom: b}
+}
+
+func TestHideForFullscreen(t *testing.T) {
+	fs := islandTestRect(0, 0, 1920, 1080)
+	same := islandTestRect(0, 0, 1920, 1080)
+	other := islandTestRect(1920, 0, 3840, 1080)
+	if !hideForFullscreen(true, fs, same, true) {
+		t.Fatal("same monitor fullscreen must hide")
+	}
+	if hideForFullscreen(true, fs, other, false) {
+		t.Fatal("different monitor must not hide")
+	}
+	if hideForFullscreen(false, fs, same, true) {
+		t.Fatal("disabled must never hide")
+	}
+	if hideForFullscreen(true, islandLogicRect{}, same, true) {
+		t.Fatal("no fullscreen candidate must not hide")
+	}
+}
+
+func TestIsFullscreenCandidate(t *testing.T) {
+	monitor := islandTestRect(0, 0, 1920, 1080)
+	full := islandTestRect(0, 0, 1920, 1080)
+	if !isFullscreenCandidate(full, full, monitor, true) {
+		t.Fatal("full window+client must be a candidate")
+	}
+	clientWithTitle := islandTestRect(0, 30, 1920, 1080)
+	if isFullscreenCandidate(full, clientWithTitle, monitor, true) {
+		t.Fatal("maximized with title bar client must not count")
+	}
+	small := islandTestRect(0, 0, 1900, 1080)
+	if isFullscreenCandidate(small, small, monitor, false) {
+		t.Fatal("window not covering monitor must not count")
 	}
 }

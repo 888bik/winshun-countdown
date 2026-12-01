@@ -49,6 +49,26 @@
       "default": true
     },
     {
+      "key": "island_offset",
+      "type": "number",
+      "title": {
+        "zh": "灵动岛水平偏移（像素）",
+        "en": "Dynamic Island horizontal offset (px)"
+      },
+      "hint": "拖动灵动岛后自动保存；0 为居中。 / Saved when you drag the island; 0 is centred.",
+      "default": 0
+    },
+    {
+      "key": "hide_fullscreen",
+      "type": "bool",
+      "title": {
+        "zh": "全屏时隐藏",
+        "en": "Hide on fullscreen"
+      },
+      "hint": "同屏程序全屏时自动隐藏灵动岛，离开后恢复。 / Hide the island while a fullscreen app covers its monitor.",
+      "default": true
+    },
+    {
       "key": "floating_window",
       "type": "bool",
       "title": {

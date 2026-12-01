@@ -100,9 +100,17 @@ func TestIslandProcsResolve(t *testing.T) {
 		{"DeleteDC", islandProcDeleteDC},
 		{"MonitorFromWindow", islandProcMonitorFromWindow},
 		{"GetMonitorInfoW", islandProcGetMonitorInfoW},
+		{"SetCapture", islandProcSetCapture},
+		{"ReleaseCapture", islandProcReleaseCapture},
+		{"GetForegroundWindow", islandProcGetForegroundWindow},
+		{"IsZoomed", islandProcIsZoomed},
+		{"GetWindowThreadProcessId", islandProcGetWindowThreadPID},
+		{"GetClassNameW", islandProcGetClassNameW},
+		{"ClientToScreen", islandProcClientToScreen},
+		{"GetCurrentProcessId", islandProcGetCurrentPID},
 	}
-	if len(procs) != 43 {
-		t.Fatalf("island proc list has %d entries, want 43; update the list when procs are added", len(procs))
+	if len(procs) != 51 {
+		t.Fatalf("island proc list has %d entries, want 51; update the list when procs are added", len(procs))
 	}
 	for _, p := range procs {
 		if err := p.proc.Find(); err != nil {
@@ -131,6 +139,28 @@ func TestIslandPalette(t *testing.T) {
 	}
 	if light != wantLight {
 		t.Fatalf("islandPalette(false) = %+v, want %+v", light, wantLight)
+	}
+}
+
+func TestIslandDragArmingAndCancel(t *testing.T) {
+	b := &islandWinBackend{dpi: 96, offset: 10, pressedRow: -1, pressedHalf: -1}
+	b.dragBegin(100, 20)
+	if !b.dragArmed || b.dragging || b.dragStartOffset != 10 {
+		t.Fatalf("dragBegin: armed=%v dragging=%v start=%d", b.dragArmed, b.dragging, b.dragStartOffset)
+	}
+	// Within 6px: still armed, no drag, so mouse-up stays a click.
+	b.dragMove(104, 22)
+	if b.dragging {
+		t.Fatal("4px move must not start a drag")
+	}
+	// Beyond 6px: drag begins and the click must be suppressed.
+	b.dragMove(120, 20)
+	if !b.dragging {
+		t.Fatal("20px move must start a drag")
+	}
+	b.dragCancel()
+	if b.dragging || b.dragArmed || b.offset != 10 {
+		t.Fatalf("Esc must cancel and restore offset: dragging=%v armed=%v offset=%d", b.dragging, b.dragArmed, b.offset)
 	}
 }
 

@@ -1700,6 +1700,8 @@ func (f *fakeIslandBackend) SetDarkMode(dark bool) {
 	f.darkSets = append(f.darkSets, dark)
 	f.mu.Unlock()
 }
+func (f *fakeIslandBackend) SetIslandOffset(int)    {}
+func (f *fakeIslandBackend) SetHideFullscreen(bool) {}
 func (f *fakeIslandBackend) Refresh(items []trayTimerSnapshot, hasPending bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

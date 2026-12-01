@@ -76,15 +76,16 @@ type storedFile struct {
 }
 
 type islandCallbacks struct {
-	Pause    func(id string)
-	Resume   func(id string)
-	Restart  func(id string)
-	Cancel   func(id string)
-	Ack      func(id string)
-	Snooze   func(id string)
-	OpenList func()
-	AckAll   func()
-	Failed   func()
+	Pause      func(id string)
+	Resume     func(id string)
+	Restart    func(id string)
+	Cancel     func(id string)
+	Ack        func(id string)
+	Snooze     func(id string)
+	OpenList   func()
+	AckAll     func()
+	Failed     func()
+	SaveOffset func(int)
 }
 
 type islandBackend interface {
@@ -93,6 +94,8 @@ type islandBackend interface {
 	Hide()
 	Visible() bool
 	SetDarkMode(dark bool)
+	SetIslandOffset(offset int)
+	SetHideFullscreen(enabled bool)
 }
 
 type islandViewModel struct {
@@ -552,6 +555,17 @@ func newPlugin(out io.Writer, dataDir string, now func() time.Time, newID func()
 		OpenList: p.openListFromTray,
 		AckAll:   p.acknowledgeAllFromWindow,
 		Failed:   p.islandFailed,
+		SaveOffset: func(offset int) {
+			p.mu.Lock()
+			p.settings["island_offset"] = float64(offset)
+			p.mu.Unlock()
+			data, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "settingsChanged",
+				"params":  map[string]any{"settings": map[string]any{"island_offset": offset}},
+			})
+			_, _ = p.out.Write(append(data, '\n'))
+		},
 	})
 	p.window = newWindowBackend(windowCallbacks{
 		Ack:       p.acknowledgeFromWindow,
@@ -733,6 +747,14 @@ func (p *Plugin) themeDarkLocked() bool {
 	return p.boolSettingLocked("dark_mode", true)
 }
 
+func (p *Plugin) islandOffsetLocked() int {
+	return p.intSettingLocked("island_offset", 0, -10000, 10000)
+}
+
+func (p *Plugin) hideFullscreenLocked() bool {
+	return p.boolSettingLocked("hide_fullscreen", true)
+}
+
 func (p *Plugin) refreshIsland() {
 	if p.island == nil {
 		return
@@ -767,9 +789,13 @@ func (p *Plugin) applyIslandSettings() {
 	p.mu.Lock()
 	enabled := p.islandModeLocked()
 	dark := p.themeDarkLocked()
+	offset := p.islandOffsetLocked()
+	hideFullscreen := p.hideFullscreenLocked()
 	p.mu.Unlock()
 	p.island.SetEnabled(enabled)
 	p.island.SetDarkMode(dark)
+	p.island.SetIslandOffset(offset)
+	p.island.SetHideFullscreen(hideFullscreen)
 	if enabled {
 		p.window.Hide()
 	} else {

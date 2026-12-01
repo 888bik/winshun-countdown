@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -73,6 +74,7 @@ const (
 	islandTimerAnim     = uintptr(3)
 	islandTimerTick     = uintptr(4)
 	islandTimerLeaveRow = uintptr(5)
+	islandTimerFull     = uintptr(6)
 	islandExNoActivate  = 0x08000000
 	islandExLayered     = 0x00080000
 	islandWSPopup       = 0x80000000
@@ -150,6 +152,14 @@ var (
 	islandProcCreateDIBSection     = islandGDI32.NewProc("CreateDIBSection")
 	islandProcCreateCompatibleDC   = islandGDI32.NewProc("CreateCompatibleDC")
 	islandProcDeleteDC             = islandGDI32.NewProc("DeleteDC")
+	islandProcSetCapture           = islandUser32.NewProc("SetCapture")
+	islandProcReleaseCapture       = islandUser32.NewProc("ReleaseCapture")
+	islandProcGetForegroundWindow  = islandUser32.NewProc("GetForegroundWindow")
+	islandProcIsZoomed             = islandUser32.NewProc("IsZoomed")
+	islandProcGetWindowThreadPID   = islandUser32.NewProc("GetWindowThreadProcessId")
+	islandProcGetClassNameW        = islandUser32.NewProc("GetClassNameW")
+	islandProcClientToScreen       = islandUser32.NewProc("ClientToScreen")
+	islandProcGetCurrentPID        = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentProcessId")
 	islandClassMu                  sync.Mutex
 	islandClassRegistered          bool
 	// islandBackends maps window handles to their backend. The window
@@ -182,6 +192,7 @@ type islandCommand struct {
 	kind    int
 	enabled bool
 	dark    bool
+	offset  int
 	items   []trayTimerSnapshot
 	pending bool
 }
@@ -191,53 +202,68 @@ const (
 	islandCmdRefresh
 	islandCmdHide
 	islandCmdDarkMode
+	islandCmdOffset
+	islandCmdFull
 )
 
 type islandWinBackend struct {
-	callbacks        islandCallbacks
-	ready            chan bool
-	cmdMu            sync.Mutex
-	commands         []islandCommand
-	hwnd             uintptr
-	enabled          bool
-	dark             bool
-	colors           islandColors
-	visible          atomic.Bool
-	expanded         bool
-	hasPending       bool
-	items            []trayTimerSnapshot
-	scroll           int
-	dpi              int
-	width            int
-	height           int
-	font             uintptr
-	mouseTracking    bool
-	hoverRow         int
-	hoverHalf        int
-	pressed          bool
-	pressedRow       int
-	pressedHalf      int
-	leavingID        string
-	leavingAction    string
-	leaveStart       time.Time
-	leaveProgress    float64
-	collapsedTitle   string
-	collapsedText    string
-	collapsedExtra   int
-	collapsedPending bool
-	spring           spring
-	animLast         time.Time
-	animKind         int
-	animating        bool
-	alpha            int
-	corner           int
-	animFromW        int
-	animFromH        int
-	animFromC        int
-	animToW          int
-	animToH          int
-	animToC          int
-	failed           bool
+	callbacks     islandCallbacks
+	ready         chan bool
+	cmdMu         sync.Mutex
+	commands      []islandCommand
+	hwnd          uintptr
+	enabled       bool
+	dark          bool
+	colors        islandColors
+	visible       atomic.Bool
+	expanded      bool
+	hasPending    bool
+	items         []trayTimerSnapshot
+	scroll        int
+	dpi           int
+	width         int
+	height        int
+	font          uintptr
+	mouseTracking bool
+	hoverRow      int
+	hoverHalf     int
+	pressed       bool
+	pressedRow    int
+	pressedHalf   int
+	// Top-edge drag state and persisted horizontal offset.
+	offset, dragStartOffset int
+	dragArmed, dragging     bool
+	dragStartX, dragStartY  int
+	grabX, dragStartClientX int
+	dragMagnet, magnetHeld  bool
+	snap                    animation
+	snapFromX, snapToX      int
+	snapping                bool
+	hideFullscreen          bool
+	fullHidden              bool
+	lastFullHwnd            uintptr
+	lastFullPID             uint32
+	leavingID               string
+	leavingAction           string
+	leaveStart              time.Time
+	leaveProgress           float64
+	collapsedTitle          string
+	collapsedText           string
+	collapsedExtra          int
+	collapsedPending        bool
+	spring                  spring
+	animLast                time.Time
+	animKind                int
+	animating               bool
+	alpha                   int
+	corner                  int
+	animFromW               int
+	animFromH               int
+	animFromC               int
+	animToW                 int
+	animToH                 int
+	animToC                 int
+	failed                  bool
 	// Derived caches, invalidated only when their inputs change.
 	// visibleCache holds the sorted running+paused+pending snapshot;
 	// leavingCache is the visible index of the row mid-leave (-1: none);
@@ -317,7 +343,7 @@ type islandSize struct {
 }
 
 func newIslandBackend(callbacks islandCallbacks) islandBackend {
-	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, pressedRow: -1, pressedHalf: -1, lastPulseAlpha: -1, alpha: 255, dark: true, colors: islandPalette(true)}
+	b := &islandWinBackend{callbacks: callbacks, ready: make(chan bool, 1), dpi: 96, width: islandBaseWidth, height: islandBaseHeight, hoverRow: -1, hoverHalf: -1, pressedRow: -1, pressedHalf: -1, lastPulseAlpha: -1, alpha: 255, dark: true, hideFullscreen: true, colors: islandPalette(true)}
 	go b.loop()
 	<-b.ready
 	return b
@@ -345,6 +371,14 @@ func (b *islandWinBackend) Hide() { b.post(islandCommand{kind: islandCmdHide}) }
 
 func (b *islandWinBackend) SetDarkMode(dark bool) {
 	b.post(islandCommand{kind: islandCmdDarkMode, dark: dark})
+}
+
+func (b *islandWinBackend) SetIslandOffset(offset int) {
+	b.post(islandCommand{kind: islandCmdOffset, offset: offset})
+}
+
+func (b *islandWinBackend) SetHideFullscreen(enabled bool) {
+	b.post(islandCommand{kind: islandCmdFull, enabled: enabled})
 }
 
 func (b *islandWinBackend) Visible() bool { return b.visible.Load() }
@@ -385,6 +419,15 @@ func (b *islandWinBackend) drain() {
 			b.destroyGDI()
 			b.ensureGDI()
 			b.render()
+		case islandCmdOffset:
+			b.offset = command.offset
+			b.layout()
+		case islandCmdFull:
+			b.hideFullscreen = command.enabled
+			if !b.hideFullscreen {
+				b.clearFullHidden()
+			}
+			b.updateFullscreenTimer()
 		}
 	}
 }
@@ -491,8 +534,15 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			b.drain()
 			return 0
 		case wmMouseMove:
+			x, y := int(int16(lParam)), int(int16(lParam>>16))
+			if b.dragging {
+				b.dragMove(x, y)
+				return 0
+			}
 			b.trackMouse()
-			b.updateHover(int(int16(lParam)), int(int16(lParam>>16)))
+			if !b.dragArmed {
+				b.updateHover(x, y)
+			}
 		case islandWMMouseHover:
 			// TME_HOVER is one-shot; re-arm it after expanding so a later
 			// move-in still opens the panel.
@@ -540,6 +590,10 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 				}
 			case islandTimerAnim:
 				now := time.Now()
+				if b.snapping {
+					b.stepSnap(now)
+					return 0
+				}
 				dt := now.Sub(b.animLast)
 				if dt < 0 {
 					dt = 0
@@ -565,6 +619,8 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 				}
 			case islandTimerLeaveRow:
 				b.stepLeave()
+			case islandTimerFull:
+				b.pollFullscreen()
 			case islandTimerTick:
 				// The remaining-time text is the only per-second change.
 				b.invalidateModel()
@@ -612,12 +668,25 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			b.layout()
 			return 0
 		case wmLButtonDown:
-			b.pressAt(int(int16(lParam)), int(int16(lParam>>16)))
+			x, y := int(int16(lParam)), int(int16(lParam>>16))
+			b.pressAt(x, y)
+			b.dragBegin(x, y)
 			return 0
 		case wmLButtonUp:
+			if b.dragging {
+				b.dragEnd()
+				return 0
+			}
+			b.dragArmed = false
 			b.releasePress()
 			b.handleClick(int(int16(lParam)), int(int16(lParam>>16)))
 			return 0
+		case wmKeyDown:
+			// Esc cancels an in-flight drag and restores the original offset.
+			if wParam == 0x1B && (b.dragging || b.dragArmed) {
+				b.dragCancel()
+				return 0
+			}
 		case wmDestroy:
 			b.finishLeave()
 		}
@@ -714,6 +783,7 @@ func (b *islandWinBackend) updateVisibility() {
 		return
 	}
 	b.visible.Store(true)
+	b.updateFullscreenTimer()
 	if b.hasPending {
 		islandProcSetTimer.Call(b.hwnd, 2, 80, 0)
 	} else {
@@ -892,7 +962,10 @@ func (b *islandWinBackend) islandWorkArea() rect {
 // islandTopPoint is the single source of truth for the island position used
 // by both SetWindowPos and UpdateLayeredWindow.
 func (b *islandWinBackend) islandTopPoint(width int) (int, int) {
-	return islandTopCenter(b.islandWorkArea(), width)
+	cx, y := islandTopCenter(b.islandWorkArea(), width)
+	x := cx + b.offset
+	work := b.islandWorkArea()
+	return islandDragX(x+width/2, width/2, int(work.left), int(work.right), width, b.scale(8)), y
 }
 
 func (b *islandWinBackend) applyIslandSize(width, height, corner int) {
@@ -1095,6 +1168,232 @@ func (b *islandWinBackend) releasePress() {
 		b.lastPulseAlpha = 255
 		islandProcInvalidateRect.Call(b.hwnd, 0, 0)
 	}
+}
+
+// --- top-edge drag -------------------------------------------------------
+
+func (b *islandWinBackend) dragBegin(x, y int) {
+	if b.expanded && y >= b.scale(58) {
+		return
+	}
+	b.dragArmed = true
+	b.dragStartX, b.dragStartY = x, y
+	b.dragStartClientX = x
+	b.grabX = x // within the pill/title bar; x is relative to the window
+	b.dragStartOffset = b.offset
+}
+
+func (b *islandWinBackend) dragMove(x, y int) {
+	if b.dragArmed && !b.dragging {
+		dx, dy := x-b.dragStartX, y-b.dragStartY
+		if dx < 0 {
+			dx = -dx
+		}
+		if dy < 0 {
+			dy = -dy
+		}
+		if dx <= 6 && dy <= 6 {
+			return
+		}
+		if b.hwnd == 0 {
+			b.dragging = true
+			return
+		}
+		// Entering a real drag: capture the pointer and clear press/hover.
+		b.dragging = true
+		b.releasePress()
+		b.clearHover()
+		islandProcSetCapture.Call(b.hwnd)
+	}
+	work := b.islandWorkArea()
+	var bounds rect
+	islandProcGetWindowRect.Call(b.hwnd, uintptr(unsafe.Pointer(&bounds)))
+	cursorX := int(bounds.left) + x
+	centre := (int(work.left) + int(work.right)) / 2
+	xPos := islandDragX(cursorX, b.grabX, int(work.left), int(work.right), b.width, b.scale(8))
+	offset, magnet := islandMagnetOffset(xPos, centre, b.width, b.magnetHeld)
+	b.magnetHeld = magnet
+	b.offset = offset
+	// Gentle 2px sink while snapped into the centre slot.
+	yPos := int(work.top)
+	if magnet {
+		yPos += 2
+	}
+	islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(xPos), uintptr(yPos), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize)
+}
+
+func (b *islandWinBackend) dragEnd() {
+	b.dragging = false
+	b.dragArmed = false
+	if b.hwnd == 0 {
+		b.magnetHeld = false
+		return
+	}
+	islandProcReleaseCapture.Call()
+	if b.magnetHeld {
+		var bounds rect
+		islandProcGetWindowRect.Call(b.hwnd, uintptr(unsafe.Pointer(&bounds)))
+		work := b.islandWorkArea()
+		centre, y := islandTopCenter(work, b.width)
+		b.snapFromX, b.snapToX = int(bounds.left), centre
+		b.snap.begin(animEnter, time.Now(), 180*time.Millisecond, 0, 1)
+		b.snapping = true
+		islandProcSetTimer.Call(b.hwnd, islandTimerAnim, animationFrameInterval, 0)
+		islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(centre), uintptr(y), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize)
+	}
+	b.magnetHeld = false
+	if b.callbacks.SaveOffset != nil {
+		b.callbacks.SaveOffset(b.offset)
+	}
+	b.restoreDragY()
+	b.updateFullscreenTimer()
+}
+
+func (b *islandWinBackend) dragCancel() {
+	b.dragging = false
+	b.dragArmed = false
+	b.offset = b.dragStartOffset
+	b.magnetHeld = false
+	if b.hwnd == 0 {
+		return
+	}
+	islandProcReleaseCapture.Call()
+	b.restoreDragY()
+	b.layout()
+}
+
+func (b *islandWinBackend) restoreDragY() {
+	x, y := b.islandTopPoint(b.width)
+	islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(x), uintptr(y), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize)
+}
+
+func (b *islandWinBackend) stepSnap(now time.Time) {
+	raw, done := b.snap.rawProgress(now)
+	x := b.snapFromX + int(float64(b.snapToX-b.snapFromX)*easeOutCubic(clamp01(raw)))
+	work := b.islandWorkArea()
+	islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(x), uintptr(work.top), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize)
+	if done {
+		b.snapping = false
+		islandProcKillTimer.Call(b.hwnd, islandTimerAnim)
+	}
+}
+
+// --- fullscreen auto-hide -------------------------------------------------
+
+func (b *islandWinBackend) updateFullscreenTimer() {
+	if b.hwnd == 0 || !b.hideFullscreen || b.dragging {
+		islandProcKillTimer.Call(b.hwnd, islandTimerFull)
+		return
+	}
+	islandProcSetTimer.Call(b.hwnd, islandTimerFull, 500, 0)
+}
+
+func (b *islandWinBackend) clearFullHidden() {
+	if !b.fullHidden {
+		return
+	}
+	b.fullHidden = false
+	b.lastFullHwnd, b.lastFullPID = 0, 0
+	b.updateVisibility()
+}
+
+func (b *islandWinBackend) pollFullscreen() {
+	if b.dragging {
+		return
+	}
+	fg, _, _ := islandProcGetForegroundWindow.Call()
+	if fg == 0 {
+		if b.fullHidden {
+			b.clearFullHidden()
+		}
+		return
+	}
+	var pid uint32
+	islandProcGetWindowThreadPID.Call(fg, uintptr(unsafe.Pointer(&pid)))
+	selfPID, _, _ := islandProcGetCurrentPID.Call()
+	if fg == b.hwnd || pid == uint32(selfPID) {
+		if b.fullHidden {
+			b.clearFullHidden()
+		}
+		return
+	}
+	name := make([]uint16, 64)
+	n, _, _ := islandProcGetClassNameW.Call(fg, uintptr(unsafe.Pointer(&name)), uintptr(len(name)))
+	class := strings.ToLower(string(utf16.Decode(name[:n])))
+	if class == "progman" || class == "workerw" || class == "shell_traywnd" {
+		if b.fullHidden {
+			b.clearFullHidden()
+		}
+		return
+	}
+	// Sticky: a child/companion window of the remembered fullscreen app
+	// keeps the island hidden while the original window still covers screen.
+	if b.fullHidden && b.lastFullHwnd != 0 {
+		if pid == b.lastFullPID || isOwnedBy(fg, b.lastFullHwnd) {
+			if b.stillCoversMonitor(b.lastFullHwnd) {
+				return
+			}
+		}
+	}
+	var wr, cr rect
+	islandProcGetWindowRect.Call(fg, uintptr(unsafe.Pointer(&wr)))
+	islandProcGetClientRect.Call(fg, uintptr(unsafe.Pointer(&cr)))
+	pt := point{x: cr.left, y: cr.top}
+	islandProcClientToScreen.Call(fg, uintptr(unsafe.Pointer(&pt)))
+	cr.left, cr.top, cr.right, cr.bottom = pt.x, pt.y, pt.x+cr.right, pt.y+cr.bottom
+	monitor, _, _ := islandProcMonitorFromWindow.Call(fg, 2)
+	info := monitorInfo{cbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+	monitorRect := info.rcMonitor
+	if ok, _, _ := islandProcGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok != 0 {
+		monitorRect = info.rcMonitor
+	}
+	zoomed, _, _ := islandProcIsZoomed.Call(fg)
+	candidate := isFullscreenCandidate(
+		islandLogicRect{int(wr.left), int(wr.top), int(wr.right), int(wr.bottom)},
+		islandLogicRect{int(cr.left), int(cr.top), int(cr.right), int(cr.bottom)},
+		islandLogicRect{int(monitorRect.left), int(monitorRect.top), int(monitorRect.right), int(monitorRect.bottom)},
+		zoomed != 0,
+	)
+	islandMonitor, _, _ := islandProcMonitorFromWindow.Call(b.hwnd, 2)
+	sameMonitor := monitor == islandMonitor
+	iw := b.islandWorkArea()
+	hide := candidate && hideForFullscreen(b.hideFullscreen,
+		islandLogicRect{int(wr.left), int(wr.top), int(wr.right), int(wr.bottom)},
+		islandLogicRect{int(iw.left), int(iw.top), int(iw.right), int(iw.bottom)},
+		sameMonitor)
+	if hide {
+		b.fullHidden = true
+		b.lastFullHwnd, b.lastFullPID = fg, pid
+		b.hideOnGUI()
+		// hideOnGUI kills all timers; keep the fullscreen poll alive so
+		// leaving fullscreen can restore the island.
+		islandProcSetTimer.Call(b.hwnd, islandTimerFull, 500, 0)
+	} else if b.fullHidden {
+		b.clearFullHidden()
+	}
+}
+
+func isOwnedBy(hwnd, owner uintptr) bool {
+	// GW_OWNER = 4; GetWindow is resolved lazily to stay cheap.
+	ret, _, _ := islandUser32.NewProc("GetWindow").Call(hwnd, 4)
+	return ret == owner
+}
+
+func (b *islandWinBackend) stillCoversMonitor(hwnd uintptr) bool {
+	var wr, mr rect
+	islandProcGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&wr)))
+	monitor, _, _ := islandProcMonitorFromWindow.Call(hwnd, 2)
+	info := monitorInfo{cbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+	if ok, _, _ := islandProcGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return false
+	}
+	mr = info.rcMonitor
+	return isFullscreenCandidate(
+		islandLogicRect{int(wr.left), int(wr.top), int(wr.right), int(wr.bottom)},
+		islandLogicRect{int(wr.left), int(wr.top), int(wr.right), int(wr.bottom)},
+		islandLogicRect{int(mr.left), int(mr.top), int(mr.right), int(mr.bottom)},
+		false,
+	)
 }
 
 func (b *islandWinBackend) onPointerLeave() {
@@ -1361,9 +1660,20 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 		if model.HasPending {
 			islandProcSetTextColor.Call(hdc, orange)
 		}
-		drawIslandText(hdc, text, rect{left: 0, top: 0, right: client.right, bottom: client.bottom}, dtCenter|dtVCenter|dtSingleLine)
-		islandProcSetTextColor.Call(hdc, white)
-		drawIslandText(hdc, title, rect{left: pad, top: 0, right: center - gap, bottom: client.bottom}, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+		if model.CollapsedExtra == 0 {
+			// Single timer: title left, time right-aligned. No empty
+			// centre gap and no phantom +N column.
+			drawIslandText(hdc, title, rect{left: pad, top: 0, right: center - gap, bottom: client.bottom}, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+			if model.HasPending {
+				islandProcSetTextColor.Call(hdc, orange)
+			}
+			drawIslandText(hdc, text, rect{left: center + gap, top: 0, right: client.right - pad, bottom: client.bottom}, dtRight|dtVCenter|dtSingleLine)
+			islandProcSetTextColor.Call(hdc, white)
+		} else {
+			drawIslandText(hdc, text, rect{left: 0, top: 0, right: client.right, bottom: client.bottom}, dtCenter|dtVCenter|dtSingleLine)
+			islandProcSetTextColor.Call(hdc, white)
+			drawIslandText(hdc, title, rect{left: pad, top: 0, right: center - gap, bottom: client.bottom}, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+		}
 		if extra != "" {
 			if model.HasPending {
 				islandProcSetTextColor.Call(hdc, orange)

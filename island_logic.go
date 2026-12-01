@@ -188,6 +188,18 @@ func applyIslandMask(pixels []uint32, stride, width, height int, mask []byte) {
 // the centred span clear of the title on the left and of the +N count on
 // the right.
 func islandCollapsedWidthFor(titleW, textW, extraW, pad, gap int) int {
+	if extraW == 0 {
+		// Single timer: title left, time right-aligned; no centred
+		// clearance is needed, only one gap between the two sides.
+		width := 2*pad + titleW
+		if textW > 0 {
+			if titleW > 0 {
+				width += gap
+			}
+			width += textW
+		}
+		return width
+	}
 	width := 2*pad + titleW
 	if textW > 0 {
 		if titleW > 0 {
@@ -207,4 +219,82 @@ func islandCollapsedWidthFor(titleW, textW, extraW, pad, gap int) int {
 		}
 	}
 	return width
+}
+
+// islandLogicRect is the platform-neutral rectangle used by the pure drag
+// and fullscreen predicates. Fields map 1:1 to Win32 RECT left/top/right/bottom.
+type islandLogicRect struct {
+	Left, Top, Right, Bottom int
+}
+
+// islandDragX follows the cursor minus the grab offset, clamped so the whole
+// pill (plus margin) stays inside the work area.
+func islandDragX(cursor, grab, left, right, width, margin int) int {
+	x := cursor - grab
+	min := left + margin
+	max := right - margin - width
+	if max < min {
+		max = min
+	}
+	if x < min {
+		return min
+	}
+	if x > max {
+		return max
+	}
+	return x
+}
+
+// islandOffsetFromX converts an absolute pill x into the stored offset from
+// the centred position (centreX is the work-area centre).
+func islandOffsetFromX(x, centreX, width int) int {
+	return x - (centreX - width/2)
+}
+
+// islandMagnetOffset applies centre snapping with hysteresis: enter within
+// 24px, hold until 32px away. snapped is the previous state.
+func islandMagnetOffset(x, centreX, width int, snapped bool) (offset int, magnet bool) {
+	left := centreX - width/2
+	dist := x - left
+	if dist < 0 {
+		dist = -dist
+	}
+	enter, exit := 24, 32
+	if snapped {
+		enter = exit
+	}
+	if dist <= enter {
+		return 0, true
+	}
+	return dist, false
+}
+
+// hideForFullscreen is the pure decision: hide only when enabled, a fullscreen
+// candidate exists, and it covers the same monitor the island is on.
+func hideForFullscreen(enabled bool, fullscreenBounds, islandBounds islandLogicRect, sameMonitor bool) bool {
+	if !enabled || !sameMonitor {
+		return false
+	}
+	if fullscreenBounds.Right <= fullscreenBounds.Left || fullscreenBounds.Bottom <= fullscreenBounds.Top {
+		return false
+	}
+	return fullscreenBounds.Left <= islandBounds.Left && fullscreenBounds.Top <= islandBounds.Top &&
+		fullscreenBounds.Right >= islandBounds.Right && fullscreenBounds.Bottom >= islandBounds.Bottom
+}
+
+// isFullscreenCandidate reports whether a window covers its whole monitor.
+// IsZoomed windows must also have a client area covering the monitor, so a
+// maximized window with a title bar is not mistaken for fullscreen.
+func isFullscreenCandidate(windowRect, clientRect, monitorRect islandLogicRect, zoomed bool) bool {
+	covers := func(r islandLogicRect) bool {
+		return r.Left <= monitorRect.Left && r.Top <= monitorRect.Top &&
+			r.Right >= monitorRect.Right && r.Bottom >= monitorRect.Bottom
+	}
+	if !covers(windowRect) {
+		return false
+	}
+	if zoomed && !covers(clientRect) {
+		return false
+	}
+	return true
 }
