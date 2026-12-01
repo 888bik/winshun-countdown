@@ -6,6 +6,35 @@ import (
 	"time"
 )
 
+func TestAnimationFrameEnterStartsBelowAndLandsOnBase(t *testing.T) {
+	alpha, y := animationFrame(animEnter, 0, 100, 16)
+	if alpha != 0 || y != 116 {
+		t.Fatalf("enter t=0: alpha=%d y=%d, want (0, 116)", alpha, y)
+	}
+	alpha, y = animationFrame(animEnter, 1, 100, 16)
+	if alpha != 255 || y != 100 {
+		t.Fatalf("enter t=1: alpha=%d y=%d, want (255, 100)", alpha, y)
+	}
+}
+
+func TestAnimationFrameExitStartsAtBaseAndSlidesDown(t *testing.T) {
+	alpha, y := animationFrame(animExit, 0, 100, 16)
+	if alpha != 255 || y != 100 {
+		t.Fatalf("exit t=0: alpha=%d y=%d, want (255, 100) - no jump on first frame", alpha, y)
+	}
+	alpha, y = animationFrame(animExit, 1, 100, 16)
+	if alpha != 0 || y != 116 {
+		t.Fatalf("exit t=1: alpha=%d y=%d, want (0, 116)", alpha, y)
+	}
+}
+
+func TestAnimationFrameExitFadesVisiblyByMidpoint(t *testing.T) {
+	alpha, _ := animationFrame(animExit, 0.5, 100, 16)
+	if alpha >= 128 {
+		t.Fatalf("exit midpoint alpha=%d, want < 128 (easeOutCubic fades early)", alpha)
+	}
+}
+
 // islandExpandSpring / islandCollapseSpring are the two fixed tunings used by
 // the island animation. Tests pin the observed behaviour (overshoot on open,
 // none on close, ~1s settle) so a tuning change is deliberate.

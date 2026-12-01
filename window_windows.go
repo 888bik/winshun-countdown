@@ -675,16 +675,11 @@ func (b *winBackend) stepAnimation() {
 		b.stopAnimationTimer()
 		return
 	}
-	value, done := b.anim.progress(time.Now())
-	b.alpha = int(255 * value)
-	procSetLayeredWindowAttributes.Call(b.hwnd, 0, uintptr(b.alpha), 2)
+	raw, done := b.anim.rawProgress(time.Now())
 	offset := int(16 * float64(b.dpi) / 96)
-	y := b.baseY
-	if b.anim.kind == animEnter {
-		y += int(float64(offset) * (1 - value))
-	} else {
-		y += int(float64(offset) * value)
-	}
+	var y int
+	b.alpha, y = animationFrame(b.anim.kind, raw, b.baseY, offset)
+	procSetLayeredWindowAttributes.Call(b.hwnd, 0, uintptr(b.alpha), 2)
 	procSetWindowPos.Call(b.hwnd, 0, uintptr(b.baseX), uintptr(y), 0, 0, swpNoZOrder|swpNoActivate|swpNoSize)
 	if done {
 		b.stopAnimationTimer()
