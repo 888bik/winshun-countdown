@@ -243,6 +243,29 @@ func TestIslandMagnetHysteresis(t *testing.T) {
 	if released || off != 40 {
 		t.Fatalf("40px must release magnet: offset=%d snapped=%v", off, released)
 	}
+	// Left side is signed: dragging left must store a negative offset or
+	// the pill mirrors to the far right on release.
+	off, snapped = islandMagnetOffset(center-40-width/2, center, width, true)
+	if snapped || off != -40 {
+		t.Fatalf("40px left must release to -40: offset=%d snapped=%v", off, snapped)
+	}
+	off, snapped = islandMagnetOffset(center-20-width/2, center, width, false)
+	if !snapped || off != 0 {
+		t.Fatalf("20px left must snap to centre: offset=%d snapped=%v", off, snapped)
+	}
+}
+
+func TestIslandCollapsedTimeRect(t *testing.T) {
+	// Paused single timer: time must start at width-pad-textW = 52, not
+	// at the centre split (90), or DrawText clips its left half.
+	r := islandCollapsedTimeRect(164, 12, 8, 32, 100)
+	if r.Left != 52 || r.Right != 152 {
+		t.Fatalf("paused rect = %+v, want Left=52 Right=152", r)
+	}
+	r = islandCollapsedTimeRect(160, 12, 8, 32, 55)
+	if r.Left != 93 || r.Right != 148 {
+		t.Fatalf("running rect = %+v, want Left=93 Right=148", r)
+	}
 }
 
 func islandTestRect(l, t, r, b int) islandLogicRect {

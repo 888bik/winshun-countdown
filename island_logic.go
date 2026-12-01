@@ -266,7 +266,21 @@ func islandMagnetOffset(x, centreX, width int, snapped bool) (offset int, magnet
 	if dist <= enter {
 		return 0, true
 	}
-	return dist, false
+	// Signed offset: x - centred-left. Returning the absolute distance here
+	// mirrors left-side drags to the right.
+	return x - left, false
+}
+
+// islandCollapsedTimeRect returns the right-aligned text bounds for the
+// single-timer collapsed pill. Painting uses the full width with dtRight;
+// this helper pins the effective text start (width-pad-textW) so the width
+// formula and the renderer cannot drift apart.
+func islandCollapsedTimeRect(width, pad, gap, titleW, textW int) islandLogicRect {
+	left := width - pad - textW
+	if left < 0 {
+		left = 0
+	}
+	return islandLogicRect{Left: left, Right: width - pad}
 }
 
 // hideForFullscreen is the pure decision: hide only when enabled, a fullscreen

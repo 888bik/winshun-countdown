@@ -234,7 +234,7 @@ type islandWinBackend struct {
 	offset, dragStartOffset int
 	dragArmed, dragging     bool
 	dragStartX, dragStartY  int
-	grabX, dragStartClientX int
+	grabX                   int
 	dragMagnet, magnetHeld  bool
 	snap                    animation
 	snapFromX, snapToX      int
@@ -1176,9 +1176,14 @@ func (b *islandWinBackend) dragBegin(x, y int) {
 	if b.expanded && y >= b.scale(58) {
 		return
 	}
+	// A size animation still using islandTimerAnim must settle first, or
+	// the snap's KillTimer would freeze the island mid-size.
+	if b.animating && b.hwnd != 0 {
+		b.cancelIslandAnimation()
+		b.applyIslandSize(b.animToW, b.animToH, b.animToC)
+	}
 	b.dragArmed = true
 	b.dragStartX, b.dragStartY = x, y
-	b.dragStartClientX = x
 	b.grabX = x // within the pill/title bar; x is relative to the window
 	b.dragStartOffset = b.offset
 }
@@ -1230,22 +1235,27 @@ func (b *islandWinBackend) dragEnd() {
 		return
 	}
 	islandProcReleaseCapture.Call()
-	if b.magnetHeld {
+	snapped := b.magnetHeld
+	if snapped {
 		var bounds rect
 		islandProcGetWindowRect.Call(b.hwnd, uintptr(unsafe.Pointer(&bounds)))
 		work := b.islandWorkArea()
-		centre, y := islandTopCenter(work, b.width)
+		centre, _ := islandTopCenter(work, b.width)
 		b.snapFromX, b.snapToX = int(bounds.left), centre
 		b.snap.begin(animEnter, time.Now(), 180*time.Millisecond, 0, 1)
 		b.snapping = true
+		// Position is owned entirely by stepSnap from here; moving the
+		// window now would flash to centre then fall back on frame one.
 		islandProcSetTimer.Call(b.hwnd, islandTimerAnim, animationFrameInterval, 0)
-		islandProcSetWindowPos.Call(b.hwnd, 0, uintptr(centre), uintptr(y), 0, 0, islandSWPNoActivate|islandSWPNoZOrder|islandSWPNoSize)
+		b.offset = 0
 	}
 	b.magnetHeld = false
 	if b.callbacks.SaveOffset != nil {
 		b.callbacks.SaveOffset(b.offset)
 	}
-	b.restoreDragY()
+	if !snapped {
+		b.restoreDragY()
+	}
 	b.updateFullscreenTimer()
 }
 
@@ -1275,6 +1285,8 @@ func (b *islandWinBackend) stepSnap(now time.Time) {
 	if done {
 		b.snapping = false
 		islandProcKillTimer.Call(b.hwnd, islandTimerAnim)
+		b.offset = 0
+		b.restoreDragY()
 	}
 }
 
@@ -1661,13 +1673,16 @@ func (b *islandWinBackend) renderIsland(hdc uintptr) {
 			islandProcSetTextColor.Call(hdc, orange)
 		}
 		if model.CollapsedExtra == 0 {
-			// Single timer: title left, time right-aligned. No empty
-			// centre gap and no phantom +N column.
+			// Single timer: title left, time right-aligned. The time uses
+			// the full width with dtRight (not just the right half), or a
+			// long paused label gets clipped on the left.
+			islandProcSetTextColor.Call(hdc, white)
 			drawIslandText(hdc, title, rect{left: pad, top: 0, right: center - gap, bottom: client.bottom}, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
+			timeRect := islandCollapsedTimeRect(int(client.right), int(pad), int(gap), 0, b.textExtent(hdc, text))
 			if model.HasPending {
 				islandProcSetTextColor.Call(hdc, orange)
 			}
-			drawIslandText(hdc, text, rect{left: center + gap, top: 0, right: client.right - pad, bottom: client.bottom}, dtRight|dtVCenter|dtSingleLine)
+			drawIslandText(hdc, text, rect{left: int32(timeRect.Left), top: 0, right: int32(timeRect.Right), bottom: client.bottom}, dtRight|dtVCenter|dtSingleLine)
 			islandProcSetTextColor.Call(hdc, white)
 		} else {
 			drawIslandText(hdc, text, rect{left: 0, top: 0, right: client.right, bottom: client.bottom}, dtCenter|dtVCenter|dtSingleLine)
