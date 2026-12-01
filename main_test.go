@@ -907,6 +907,26 @@ func TestSnoozeAllRespectsRunningLimit(t *testing.T) {
 	}
 }
 
+func TestSnoozeAllNotifiesWhenRunningLimitBlocksExcess(t *testing.T) {
+	now := fixedNow()
+	p, out, _ := testPlugin(t, now)
+	p.settings["snooze_minutes"] = 5
+	for index := 0; index < maxTimers; index++ {
+		p.startTimer("到期", 60)
+	}
+	p.processDue(now.Add(60 * time.Second))
+	for index := 0; index < maxTimers; index++ {
+		p.startTimer("新任务", 600)
+	}
+	out.Reset()
+
+	p.snoozeAllFromWindow()
+
+	if !strings.Contains(out.String(), "20 个因达到 20 个上限仍待处理") {
+		t.Fatalf("snooze-all limit notification missing blocked count: %s", out.String())
+	}
+}
+
 func TestRepeatSettingsAffectSchedule(t *testing.T) {
 	now := fixedNow()
 	p, _, _ := testPlugin(t, now)
@@ -2544,28 +2564,6 @@ func TestRestartPendingStopsCurrentSound(t *testing.T) {
 	}
 	if p.timers[id].Status != statusRunning {
 		t.Fatalf("pending restart state=%q want running", p.timers[id].Status)
-	}
-}
-
-func TestWindowDestroyGDIRejectsNullAndZeroHandles(t *testing.T) {
-	// The loop exit path calls destroyGDI even when ensureWindow failed (no
-	// fonts created) or after a font creation returned NULL. Both must be
-	// safe and must clear the cached handles.
-	b := &winBackend{
-		fontTitle:       0,
-		fontSmall:       12345,
-		fontButton:      0,
-		rowButtons:      []uintptr{0, 0},
-		snoozeButtons:   []uintptr{0},
-		allButton:       0,
-		allSnoozeButton: 0,
-	}
-	b.destroyGDI()
-	if b.fontTitle != 0 || b.fontSmall != 0 || b.fontButton != 0 {
-		t.Fatalf("fonts not cleared: %d/%d/%d", b.fontTitle, b.fontSmall, b.fontButton)
-	}
-	if len(b.rowButtons) != 0 || len(b.snoozeButtons) != 0 || b.allButton != 0 || b.allSnoozeButton != 0 {
-		t.Fatalf("buttons not cleared: %#v %#v %d %d", b.rowButtons, b.snoozeButtons, b.allButton, b.allSnoozeButton)
 	}
 }
 

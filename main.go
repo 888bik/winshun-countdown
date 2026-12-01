@@ -1088,9 +1088,13 @@ func (p *Plugin) snoozeAllFromWindow() {
 		}
 	}
 	p.mu.Unlock()
-	if _, _, ok := p.snoozeIDs(ids); ok {
+	titles, _, ok := p.snoozeIDs(ids)
+	if ok {
 		p.syncWindow(false)
 		p.refreshList()
+	}
+	if blocked := len(ids) - len(titles); blocked > 0 {
+		p.notifyToast(fmt.Sprintf("已稍后提醒 %d 个，%d 个因达到 20 个上限仍待处理", len(titles), blocked))
 	}
 }
 
