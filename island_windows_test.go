@@ -153,10 +153,11 @@ func TestIslandDragArmingAndCancel(t *testing.T) {
 	if b.dragging {
 		t.Fatal("4px move must not start a drag")
 	}
-	// Beyond 6px: drag begins and the click must be suppressed.
+	// Horizontal-only movement must start a drag: the island is pinned to
+	// the top edge, so dy stays 0 for a real drag along it.
 	b.dragMove(120, 20)
 	if !b.dragging {
-		t.Fatal("20px move must start a drag")
+		t.Fatal("20px horizontal move must start a drag")
 	}
 	b.dragCancel()
 	if b.dragging || b.dragArmed || b.offset != 10 {

@@ -212,6 +212,48 @@ func TestIslandCollapsedWidthFor(t *testing.T) {
 	}
 }
 
+func TestIslandDragAllowed(t *testing.T) {
+	// Collapsed pill: anywhere. Expanded: the whole panel except the bottom
+	// action bar, so a real mouse can grab the visible pill/rows without
+	// having to hit only the first 58px title strip.
+	if !islandDragAllowed(18, 36, false, 58, 40) {
+		t.Fatal("collapsed pill must be draggable anywhere")
+	}
+	if !islandDragAllowed(25, 190, true, 58, 40) {
+		t.Fatal("expanded title must be draggable")
+	}
+	if !islandDragAllowed(80, 190, true, 58, 40) {
+		t.Fatal("expanded rows must be draggable")
+	}
+	if islandDragAllowed(160, 190, true, 58, 40) {
+		t.Fatal("expanded bottom action bar must stay clickable")
+	}
+}
+
+func TestIslandDragStarted(t *testing.T) {
+	// The drag begins once either axis passes 6px. Horizontal-only movement
+	// is the common case (the island is pinned to the top edge), so requiring
+	// both axes to pass 6px would make it never start.
+	if islandDragStarted(3, 0) {
+		t.Fatal("3px horizontal must stay a click")
+	}
+	if islandDragStarted(0, 3) {
+		t.Fatal("3px vertical must stay a click")
+	}
+	if islandDragStarted(6, 6) {
+		t.Fatal("exactly 6px on both axes must stay a click")
+	}
+	if !islandDragStarted(7, 0) {
+		t.Fatal("7px horizontal must start a drag")
+	}
+	if !islandDragStarted(0, 7) {
+		t.Fatal("7px vertical must start a drag")
+	}
+	if !islandDragStarted(-7, 2) {
+		t.Fatal("negative movement past 6px must start a drag")
+	}
+}
+
 func TestIslandDragXAndOffset(t *testing.T) {
 	// x = cursor - grab offset, clamped so the whole pill stays inside
 	// the work area with a margin.

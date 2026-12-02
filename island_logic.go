@@ -230,6 +230,31 @@ type islandLogicRect struct {
 
 // islandDragX follows the cursor minus the grab offset, clamped so the whole
 // pill (plus margin) stays inside the work area.
+// islandDragAllowed reports where a top-edge drag may start. A collapsed pill
+// is draggable anywhere; an expanded island is draggable across its title and
+// rows, but the bottom action bar stays clickable. Movement is still pinned to
+// the work-area top, so this only widens the grab target, not the drag axis.
+func islandDragAllowed(y, height int, expanded bool, headerHeight, bottomHeight int) bool {
+	if !expanded {
+		return true
+	}
+	_ = headerHeight
+	return y >= 0 && y < height-bottomHeight
+}
+
+// islandDragStarted reports whether movement past the click threshold starts
+// a drag. Either axis is enough: the island is pinned to the top edge, so a
+// horizontal drag has no vertical component at all.
+func islandDragStarted(dx, dy int) bool {
+	if dx < 0 {
+		dx = -dx
+	}
+	if dy < 0 {
+		dy = -dy
+	}
+	return dx > 6 || dy > 6
+}
+
 func islandDragX(cursor, grab, left, right, width, margin int) int {
 	x := cursor - grab
 	min := left + margin

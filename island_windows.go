@@ -534,14 +534,14 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmMouseMove:
 			x, y := int(int16(lParam)), int(int16(lParam>>16))
-			if b.dragging {
+			// dragMove also promotes an armed press into a drag once the
+			// movement passes the click threshold.
+			if b.dragging || b.dragArmed {
 				b.dragMove(x, y)
 				return 0
 			}
 			b.trackMouse()
-			if !b.dragArmed {
-				b.updateHover(x, y)
-			}
+			b.updateHover(x, y)
 		case islandWMMouseHover:
 			// TME_HOVER is one-shot; re-arm it after expanding so a later
 			// move-in still opens the panel.
@@ -1173,7 +1173,7 @@ func (b *islandWinBackend) releasePress() {
 // --- top-edge drag -------------------------------------------------------
 
 func (b *islandWinBackend) dragBegin(x, y int) {
-	if b.expanded && y >= b.scale(58) {
+	if !islandDragAllowed(y, b.height, b.expanded, b.scale(58), b.scale(40)) {
 		return
 	}
 	// A size animation still using islandTimerAnim must settle first, or
@@ -1191,13 +1191,7 @@ func (b *islandWinBackend) dragBegin(x, y int) {
 func (b *islandWinBackend) dragMove(x, y int) {
 	if b.dragArmed && !b.dragging {
 		dx, dy := x-b.dragStartX, y-b.dragStartY
-		if dx < 0 {
-			dx = -dx
-		}
-		if dy < 0 {
-			dy = -dy
-		}
-		if dx <= 6 && dy <= 6 {
+		if !islandDragStarted(dx, dy) {
 			return
 		}
 		if b.hwnd == 0 {
