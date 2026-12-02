@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"time"
+	"unicode/utf16"
 )
 
 // Island row geometry in 96-DPI logical pixels. These are shared by painting,
@@ -247,6 +248,16 @@ func islandDragX(cursor, grab, left, right, width, margin int) int {
 
 // islandOffsetFromX converts an absolute pill x into the stored offset from
 // the centred position (centreX is the work-area centre).
+// classNameFromUTF16 decodes a Win32 UTF-16 buffer with a return count that
+// is clamped to the buffer length, so a bogus count cannot make the GUI
+// thread fault while deciding whether to hide for fullscreen.
+func classNameFromUTF16(buf []uint16, n uintptr) string {
+	if n > uintptr(len(buf)) {
+		n = uintptr(len(buf))
+	}
+	return string(utf16.Decode(buf[:n]))
+}
+
 func islandOffsetFromX(x, centreX, width int) int {
 	return x - (centreX - width/2)
 }

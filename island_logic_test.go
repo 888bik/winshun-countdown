@@ -157,6 +157,19 @@ func TestApplyIslandMaskStride(t *testing.T) {
 	}
 }
 
+func TestClassNameFromUTF16ClampsReturnedCount(t *testing.T) {
+	buf := []uint16{'C', 'o', 'n', 's', 'o', 'l', 'e', 'W', 'i', 'n', 'd', 'o', 'w', 'C', 'l', 'a', 's', 's'}
+	if got := classNameFromUTF16(buf, uintptr(len(buf))); got != "ConsoleWindowClass" {
+		t.Fatalf("exact count decoded %q", got)
+	}
+	if got := classNameFromUTF16(buf, uintptr(len(buf))+1000); got != "ConsoleWindowClass" {
+		t.Fatalf("oversized count decoded %q, want clamped", got)
+	}
+	if got := classNameFromUTF16(buf, 0); got != "" {
+		t.Fatalf("zero count decoded %q, want empty", got)
+	}
+}
+
 func TestIslandCollapsedWidthFor(t *testing.T) {
 	pad, gap := 12, 8
 	cases := []struct {

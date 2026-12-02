@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 )
 
@@ -1331,8 +1330,8 @@ func (b *islandWinBackend) pollFullscreen() {
 		return
 	}
 	name := make([]uint16, 64)
-	n, _, _ := islandProcGetClassNameW.Call(fg, uintptr(unsafe.Pointer(&name)), uintptr(len(name)))
-	class := strings.ToLower(string(utf16.Decode(name[:n])))
+	n, _, _ := islandProcGetClassNameW.Call(fg, uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)))
+	class := strings.ToLower(classNameFromUTF16(name, n))
 	if class == "progman" || class == "workerw" || class == "shell_traywnd" {
 		if b.fullHidden {
 			b.clearFullHidden()
