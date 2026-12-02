@@ -124,10 +124,16 @@ func (s *spring) reset(x, v, target float64) {
 	s.x, s.v, s.target = x, v, target
 }
 
-// retarget changes the goal while keeping the current position and velocity,
-// so an in-flight reversal never jumps.
-func (s *spring) retarget(target float64) {
-	s.target = target
+// springReverse converts an in-flight spring to a new segment whose start is
+// the current size (x=0). Velocity is converted between the old and new pixel
+// spans so the first frame continues at the same pixel velocity; oldX only
+// documents the position being left behind.
+func springReverse(oldX, oldV, oldSpan, newSpan float64) (x, v float64) {
+	_ = oldX
+	if newSpan == 0 {
+		return 0, 0
+	}
+	return 0, oldV * oldSpan / newSpan
 }
 
 // step advances the oscillator by dt. It returns true once the spring is at

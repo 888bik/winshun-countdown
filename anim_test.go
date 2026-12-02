@@ -109,22 +109,46 @@ func TestIslandCollapseSpringDoesNotOvershoot(t *testing.T) {
 	}
 }
 
-func TestSpringRetargetPreservesPositionAndVelocity(t *testing.T) {
-	s := newSpring(islandExpandSpring.stiffness, islandExpandSpring.damping, islandExpandSpring.mass)
-	s.reset(0, 0, 1)
-	for i := 0; i < 12; i++ {
-		s.step(10 * time.Millisecond)
+func TestSpringReverseStartsAtCurrentSizeAndKeepsPixelVelocity(t *testing.T) {
+	cases := []struct {
+		name                         string
+		oldX, oldV, oldSpan, newSpan float64
+		wantV                        float64
+	}{
+		{"mid expand", 0.5, 2.0, 140, -70, -4.0},
+		{"late expand", 0.88, 0.5, 140, -17, -4.11764705882353},
 	}
-	wantX, wantV := s.x, s.v
-	s.retarget(0)
-	if s.x != wantX || s.v != wantV {
-		t.Fatalf("retarget changed state: x=%v v=%v, want (%v, %v)", s.x, s.v, wantX, wantV)
+	for _, tc := range cases {
+		x, v := springReverse(tc.oldX, tc.oldV, tc.oldSpan, tc.newSpan)
+		if x != 0 {
+			t.Fatalf("%s: new x=%v, want 0 (current size is the new segment start)", tc.name, x)
+		}
+		if math.Abs(v-tc.wantV) > 1e-9 {
+			t.Fatalf("%s: new v=%v, want %v", tc.name, v, tc.wantV)
+		}
+		// Pixel-space velocity must be identical: v*span is px/s in both
+		// coordinate systems, so the first frame cannot jump.
+		before := tc.oldV * tc.oldSpan
+		after := v * tc.newSpan
+		if math.Abs(before-after) > 1e-9 {
+			t.Fatalf("%s: pixel velocity %v -> %v, not continuous", tc.name, before, after)
+		}
+		// The first rendered frame from the new segment: x += v*dt, so
+		// width = animFrom + x*newSpan. Difference from current width is
+		// exactly the inherited pixel velocity over one frame.
+		dt := 0.01
+		firstDelta := (x + v*dt) * tc.newSpan
+		wantDelta := tc.oldV * tc.oldSpan * dt
+		if math.Abs(firstDelta-wantDelta) > 1e-9 {
+			t.Fatalf("%s: first frame delta=%v, want %v", tc.name, firstDelta, wantDelta)
+		}
 	}
-	// The very next frame must move continuously from the inherited velocity,
-	// not snap to the old target or restart from zero.
-	s.step(10 * time.Millisecond)
-	if math.IsNaN(s.x) || math.Abs(s.x-wantX) > math.Abs(wantV)*0.011+0.01 {
-		t.Fatalf("reverse frame jumped: x=%v from %v, v=%v", s.x, wantX, wantV)
+}
+
+func TestSpringReverseZeroSpanHasZeroVelocity(t *testing.T) {
+	x, v := springReverse(0.7, 3, 140, 0)
+	if x != 0 || v != 0 {
+		t.Fatalf("zero span: x=%v v=%v, want (0, 0)", x, v)
 	}
 }
 

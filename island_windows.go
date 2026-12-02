@@ -602,9 +602,9 @@ func islandWndProc(hwnd uintptr, message, wParam, lParam uintptr) uintptr {
 				done := b.spring.step(dt)
 				progress := b.spring.x // unclamped: the spring's overshoot is the bounce
 				frame := clamp01(progress)
-				alpha := byte(237 + int(18*frame))
+				alpha := byte(245 + int(10*frame))
 				if b.animKind == animExit {
-					alpha = byte(255 - int(18*frame))
+					alpha = byte(255 - int(10*frame))
 				}
 				// The frame alpha is picked up by the render that
 				// applyAnimFrame triggers through InvalidateRect.
@@ -717,24 +717,25 @@ func (b *islandWinBackend) startIslandAnimation(kind int) {
 	if b.hwnd == 0 {
 		return
 	}
-	// A new animation starts from the current size, so reversing mid-flight
-	// (hover back in during collapse) stays smooth instead of jumping: the
-	// spring keeps the current position and flips velocity into the new
-	// segment's coordinates.
+	// A new animation starts from the current size (x=0). On reversal the
+	// inherited velocity is converted between pixel spans, so the first frame
+	// keeps moving at the same pixel speed instead of jumping size.
 	reversing := b.animating && b.animKind != kind
 	oldX, oldV := b.spring.x, b.spring.v
+	oldSpan := float64(b.animToW - b.animFromW)
+	toW, toH, toC := b.islandTargetSize()
+	newSpan := float64(toW - b.width)
+	x, v := 0.0, 0.0
+	if reversing {
+		x, v = springReverse(oldX, oldV, oldSpan, newSpan)
+	}
 	b.cancelIslandAnimation()
 	spec := islandExpandSpring
 	if kind == animExit {
 		spec = islandCollapseSpring
 	}
 	b.spring = newSpring(spec.stiffness, spec.damping, spec.mass)
-	if reversing {
-		b.spring.reset(1-oldX, -oldV, 1)
-	} else {
-		b.spring.reset(0, 0, 1)
-	}
-	toW, toH, toC := b.islandTargetSize()
+	b.spring.reset(x, v, 1)
 	fromC := b.corner
 	if fromC == 0 {
 		fromC = b.scale(36)
